@@ -61,8 +61,6 @@ import {
   type RegistrationMode,
 } from "../lib/services/registrationModeService";
 import AirtelConnectRegisterScreen from "../components/customer-register/AirtelConnectRegisterScreen";
-import { AirtelConnectPathChooser } from "../components/customer-register/AirtelConnectPathChooser";
-import type { AirtelConnectEntryPath } from "../lib/validation/airtelConnectRegistrationSchemas";
 
 function formatLeadDate(value: string | null): string {
   if (!value) return "";
@@ -99,9 +97,6 @@ export default function RegisterCustomerScreen() {
   const [registrationMode, setRegistrationMode] = useState<
     RegistrationMode | "loading"
   >("loading");
-  const [connectEntryPath, setConnectEntryPath] =
-    useState<AirtelConnectEntryPath | null>(null);
-  const [legacyProceed, setLegacyProceed] = useState(false);
   const insets = useSafeAreaInsets();
   const [currentStep, setCurrentStep] = useState(1);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -168,6 +163,13 @@ export default function RegisterCustomerScreen() {
       setSelectedTown(watchedTown);
     }
   }, [watchedTown]);
+
+  useEffect(() => {
+    if (isLeadRegistration) return;
+    if (agentData?.is_installer === false) {
+      router.replace("/submit-airtel-lead" as any);
+    }
+  }, [agentData, isLeadRegistration, router]);
 
   useEffect(() => {
     loadAgentData();
@@ -617,35 +619,7 @@ export default function RegisterCustomerScreen() {
       );
     }
     if (registrationMode === "airtel_connect") {
-      if (!connectEntryPath) {
-        return (
-          <AirtelConnectPathChooser
-            onSelect={setConnectEntryPath}
-            onSubmitLead={() => router.push("/submit-airtel-lead" as any)}
-            onBack={() => router.back()}
-          />
-        );
-      }
-      return (
-        <AirtelConnectRegisterScreen
-          key={connectEntryPath}
-          entryPath={connectEntryPath}
-          onChangePath={() => setConnectEntryPath(null)}
-        />
-      );
-    }
-
-    // Legacy WAM counties: still offer lead-only submit for non-installers.
-    if (!legacyProceed) {
-      return (
-        <AirtelConnectPathChooser
-          variant="legacy"
-          onSelect={() => setLegacyProceed(true)}
-          onLegacyRegister={() => setLegacyProceed(true)}
-          onSubmitLead={() => router.push("/submit-airtel-lead" as any)}
-          onBack={() => router.back()}
-        />
-      );
+      return <AirtelConnectRegisterScreen entryPath="wam_first" />;
     }
   }
 

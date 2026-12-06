@@ -7,17 +7,21 @@ import type { LeadOutcomeAction } from "../dispatch/types";
 
 export type LeadOutcomeParams = {
   leadId: string;
-  action: LeadOutcomeAction;
+  action: LeadOutcomeAction | "follow_up" | "unsuccessful";
   airtelSrNumber?: string;
   safaricomImei?: string;
   notes?: string;
-  /** ISO date (YYYY-MM-DD) or datetime for action=defer */
+  /** ISO date (YYYY-MM-DD) or datetime for action=defer / follow_up */
   callbackAt?: string;
+  followUpReason?: string;
+  unsuccessfulReason?: string;
+  confirmInstalled?: boolean;
 };
 
 export type LeadOutcomeResult = {
   success: boolean;
   status?: string;
+  statusCode?: number;
   releaseReason?: string;
   reassigned?: boolean;
   callbackAt?: string;
@@ -47,32 +51,35 @@ export async function submitLeadOutcome(
       safaricomImei: params.safaricomImei,
       notes: params.notes,
       callbackAt: params.callbackAt,
+      followUpReason: params.followUpReason,
+      unsuccessfulReason: params.unsuccessfulReason,
+      confirmInstalled: params.confirmInstalled,
     },
   });
 
   if (error) {
     let message = error.message;
+    const context = (error as { context?: Response }).context;
+    const statusCode =
+      context && typeof context.status === "number" ? context.status : undefined;
     if (data && typeof data === "object" && data !== null && "error" in data) {
       const nested = (data as { error?: unknown }).error;
       if (nested != null && String(nested).trim()) {
         message = String(nested);
       }
-    } else {
-      const context = (error as { context?: Response }).context;
-      if (context && typeof context.json === "function") {
-        try {
-          const body = (await context.clone().json()) as {
-            error?: unknown;
-            msg?: unknown;
-          };
-          if (body?.error != null) message = String(body.error);
-          else if (body?.msg != null) message = String(body.msg);
-        } catch {
-          // ignore
-        }
+    } else if (context && typeof context.json === "function") {
+      try {
+        const body = (await context.clone().json()) as {
+          error?: unknown;
+          msg?: unknown;
+        };
+        if (body?.error != null) message = String(body.error);
+        else if (body?.msg != null) message = String(body.msg);
+      } catch {
+        // ignore
       }
     }
-    return { success: false, error: message };
+    return { success: false, error: message, statusCode };
   }
 
   if (data?.error) {

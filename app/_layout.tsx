@@ -25,9 +25,19 @@ import {
   unsubscribeFromNotificationAlerts,
 } from "../lib/services/pushNotificationService";
 import { supabase } from "../lib/supabase";
+import { parseTeamInviteUrl } from "../lib/installer/teamInviteLinks";
+import {
+  pendingInviteHref,
+  stashPendingTeamInvite,
+} from "../lib/installer/pendingTeamInvite";
 import { ServiceUnavailableScreen } from "../components/ServiceUnavailableScreen";
 import { APP_FORCE_UNAVAILABLE } from "../lib/config/appAvailability";
 import { LeadDispatchManager } from "../components/LeadDispatchManager";
+import { TeamInviteManager } from "../components/TeamInviteManager";
+import { TeamHandoverManager } from "../components/TeamHandoverManager";
+import { TeamLeadManager } from "../components/TeamLeadManager";
+import { TeamMembershipSync } from "../components/TeamMembershipSync";
+import { TeamChatDeliveryManager } from "../components/TeamChatDeliveryManager";
 import { NotificationDetailHost } from "../components/NotificationDetailModal";
 import {
   extractOfferIdFromPushData,
@@ -35,7 +45,21 @@ import {
   refreshLeadOfferQueue,
 } from "../lib/dispatch/leadOfferBridge";
 import {
+  extractInvitationIdFromPushData,
+  promptTeamInviteModal,
+} from "../lib/dispatch/teamInviteBridge";
+import {
+  extractHandoverIdFromPushData,
+  promptTeamHandoverModal,
+} from "../lib/dispatch/teamHandoverBridge";
+import {
+  extractTeamLeadIdFromPushData,
+  promptTeamLeadModal,
+} from "../lib/dispatch/teamLeadBridge";
+import {
   getPostAuthHref,
+  isSelectWorkRoleRoute,
+  isAwaitingRoleApprovalRoute,
   isAuthOpenRoute,
   isCompleteProfileRoute,
   isSetWorkingLocationRoute,
@@ -59,6 +83,11 @@ import {
   handleNotificationOpen,
   resolveNotificationActionUrl,
 } from "../lib/notifications/openNotificationAction";
+import {
+  isWorkRoleApprovedPush,
+  readPushMetadata,
+  WORK_ROLE_APPROVED_LAST_RESPONSE_MAX_AGE_MS,
+} from "../lib/notifications/workRoleApprovedPush";
 import * as Notifications from "expo-notifications";
 
 // Move ref outside component to persist across remounts (React Strict Mode)
@@ -264,7 +293,8 @@ function RootLayout() {
           (url.includes("verify-email") ||
             url.includes("code=") ||
             url.includes("token=") ||
-            url.includes("access_token="))
+            url.includes("access_token=") ||
+            url.includes("invite"))
         ) {
           handleDeepLink({ url });
         }
@@ -286,6 +316,26 @@ function RootLayout() {
         if (session?.user) {
           await activateAgentNotifications(session.user.id);
         }
+        if (
+          isAppBlockedRef.current ||
+          isGoogleOAuthNavigationOwned() ||
+          !session?.user?.email_confirmed_at
+        ) {
+          return;
+        }
+        const href = await getPostAuthHref(session.user.id);
+        if (
+          href === "/awaiting-role-approval" ||
+          href === "/select-work-role" ||
+          href === "/complete-profile"
+        ) {
+          resetTo(router, href);
+        } else if (
+          href === "/dashboard" &&
+          isAwaitingRoleApprovalRoute(pathname, segments)
+        ) {
+          resetTo(router, href);
+        }
       })();
     });
 
@@ -303,12 +353,14 @@ function RootLayout() {
     if (isInitializing || isBlocked) return;
     if (isGoogleOAuthNavigationOwned()) return;
     if (isCompleteProfileRoute(pathname, segments)) return;
+    if (isSelectWorkRoleRoute(pathname, segments)) return;
     if (pathname.includes("auth/callback") || pathname.includes("google-auth")) {
       return;
     }
     if (
       isAuthOpenRoute(pathname, segments) &&
-      !isSetWorkingLocationRoute(pathname, segments)
+      !isSetWorkingLocationRoute(pathname, segments) &&
+      !isAwaitingRoleApprovalRoute(pathname, segments)
     ) {
       return;
     }
@@ -326,6 +378,27 @@ function RootLayout() {
         !isCompleteProfileRoute(pathname, segments)
       ) {
         router.replace("/complete-profile" as any);
+        return;
+      }
+      if (
+        href === "/select-work-role" &&
+        !isSelectWorkRoleRoute(pathname, segments)
+      ) {
+        router.replace("/select-work-role" as any);
+        return;
+      }
+      if (
+        href === "/awaiting-role-approval" &&
+        !isAwaitingRoleApprovalRoute(pathname, segments)
+      ) {
+        router.replace("/awaiting-role-approval" as any);
+        return;
+      }
+      if (
+        isAwaitingRoleApprovalRoute(pathname, segments) &&
+        href !== "/awaiting-role-approval"
+      ) {
+        router.replace(href as any);
         return;
       }
       if (
@@ -382,8 +455,14 @@ function RootLayout() {
         const notificationTime = lastResponse.notification.date || 0;
         const now = Date.now();
         const timeSinceNotification = now - notificationTime;
+        const lastData = lastResponse.notification.request?.content?.data as
+          | Record<string, unknown>
+          | undefined;
+        const maxAge = isWorkRoleApprovedPush(lastData)
+          ? WORK_ROLE_APPROVED_LAST_RESPONSE_MAX_AGE_MS
+          : 1000;
 
-        if (timeSinceNotification < 1000) {
+        if (timeSinceNotification < maxAge) {
           console.log("📱 App opened from notification tap (very recent)");
           setTimeout(() => {
             handleNotificationTap(lastResponse);
@@ -428,7 +507,39 @@ function RootLayout() {
       return;
     }
 
+    if (data?.type === "TEAM_INVITATION") {
+      promptTeamInviteModal(extractInvitationIdFromPushData(data));
+      return;
+    }
+
+    if (data?.type === "LEAD_TEAM_ASSIGNED") {
+      promptTeamLeadModal(extractTeamLeadIdFromPushData(data), {
+        playSound: false,
+      });
+      return;
+    }
+
+    if (data?.type === "TEAM_LEAD_HANDOVER_REQUESTED") {
+      promptTeamHandoverModal(extractHandoverIdFromPushData(data));
+      return;
+    }
+
     if (data?.type === "LEAD_OFFER") {
+      const kind =
+        typeof data.kind === "string"
+          ? data.kind
+          : data.metadata &&
+              typeof data.metadata === "object" &&
+              typeof (data.metadata as { kind?: unknown }).kind === "string"
+            ? String((data.metadata as { kind: string }).kind)
+            : null;
+      if (kind === "team_direct_assign") {
+        promptTeamLeadModal(extractTeamLeadIdFromPushData(data), {
+          playSound: false,
+        });
+        return;
+      }
+
       const offerId = extractOfferIdFromPushData(data);
 
       if (
@@ -478,10 +589,17 @@ function RootLayout() {
       }
     }
 
-    const metadata =
-      data.metadata && typeof data.metadata === "object"
-        ? (data.metadata as Record<string, unknown>)
-        : {};
+    const metadata = readPushMetadata(data);
+    if (isWorkRoleApprovedPush(data)) {
+      await handleNotificationOpen(router, {
+        type: typeof data.type === "string" ? data.type : "SYSTEM_ANNOUNCEMENT",
+        title: typeof data.title === "string" ? data.title : null,
+        relatedId: typeof data.relatedId === "string" ? data.relatedId : null,
+        metadata,
+        message: typeof data.message === "string" ? data.message : null,
+      });
+      return;
+    }
     const content = notification.request?.content;
     const pushTitle =
       (typeof data.title === "string" && data.title) ||
@@ -622,6 +740,25 @@ function RootLayout() {
         return;
       }
 
+      // Team invite: HTTPS /invite/WAM-…, wamapps://invite/…, legacy token/id
+      const parsedInvite = parseTeamInviteUrl(urlString);
+      if (parsedInvite) {
+        await stashPendingTeamInvite({
+          code: parsedInvite.code ?? undefined,
+          token: parsedInvite.token ?? undefined,
+          invitationId: parsedInvite.invitationId ?? undefined,
+        });
+        router.replace(
+          pendingInviteHref({
+            code: parsedInvite.code ?? undefined,
+            token: parsedInvite.token ?? undefined,
+            invitationId: parsedInvite.invitationId ?? undefined,
+            storedAt: new Date().toISOString(),
+          }) as any,
+        );
+        return;
+      }
+
       // Email verification link (type=signup) - OTP flow
       // For OTP-based verification, users manually enter the code
       // If a verify-email link is detected, just navigate to verify-email screen
@@ -660,6 +797,11 @@ function RootLayout() {
         }}
       />
       <LeadDispatchManager />
+      <TeamLeadManager />
+      <TeamHandoverManager />
+      <TeamInviteManager />
+      <TeamMembershipSync />
+      <TeamChatDeliveryManager />
       <NotificationDetailHost />
     </>
   );

@@ -37,7 +37,10 @@ import {
   saveAgentDataToCache,
   type CachedAgentData,
 } from "@/lib/cache/agentCache";
-import { markWorkingPlaceReady } from "@/lib/google-places/workingPlaceGate";
+import {
+  getPostAuthHref,
+  markWorkingPlaceReady,
+} from "@/lib/google-places/workingPlaceGate";
 
 export default function CompleteProfileScreen() {
   const router = useRouter();
@@ -233,7 +236,8 @@ export default function CompleteProfileScreen() {
       };
       await saveAgentDataToCache(cached);
       markWorkingPlaceReady(true);
-      router.replace("/dashboard" as any);
+      const href = await getPostAuthHref(user.id);
+      router.replace(href as any);
     } catch (err: unknown) {
       Alert.alert(
         "Could not save",

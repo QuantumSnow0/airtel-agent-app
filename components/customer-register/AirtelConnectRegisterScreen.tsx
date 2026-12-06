@@ -51,6 +51,7 @@ import {
   HANDOFF_SAVED_HOLD_MS,
   type HandoffModalPhase,
 } from "./AirtelConnectHandoffModal";
+import { shouldPromptMissingConnectOrderId } from "@/lib/registrations/airtelRegisterFlow";
 import {
   buildSubmitPayload,
   createClientHandoffId,
@@ -266,6 +267,10 @@ export default function AirtelConnectRegisterScreen({
         );
         return;
       }
+      if (agent?.is_installer === false) {
+        router.replace("/submit-airtel-lead" as any);
+        return;
+      }
       setAgentId(session.user.id);
       setLoadingAgent(false);
       fetchCommissionRates().then(setCommissionRates);
@@ -426,7 +431,12 @@ export default function AirtelConnectRegisterScreen({
       if (!agentId || submitLockRef.current) return;
 
       const orderId = String(data.airtelConnectOrderId ?? "").trim();
-      if (!isConnectFirst && !orderId) {
+      if (
+        shouldPromptMissingConnectOrderId({
+          entryPath,
+          orderId,
+        })
+      ) {
         Alert.alert(
           "Order ID missing",
           "Airtel Connect Order ID is needed for payment. You can save now and add it later under Registrations.",
@@ -445,7 +455,7 @@ export default function AirtelConnectRegisterScreen({
 
       await executeHandoff(data);
     },
-    [agentId, executeHandoff, isConnectFirst],
+    [agentId, entryPath, executeHandoff],
   );
 
   const handleRetryLaunch = useCallback(() => {

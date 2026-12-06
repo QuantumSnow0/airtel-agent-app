@@ -1,6 +1,11 @@
 import { supabase } from "../supabase";
 import type { AirtelLeadSubmitFormData } from "../validation/airtelConnectRegistrationSchemas";
 import { parseGooglePlace } from "../google-places/parseGooglePlace";
+import {
+  clearAirtelLeadDraft,
+  saveAirtelLeadDraft,
+} from "./airtelLeadDraftStorage";
+import { parseEdgeFunctionInvokeError } from "./parseEdgeFunctionError";
 
 function toIsoDate(mdY: string): string | null {
   const [month, day, year] = mdY.split("/").map(Number);
@@ -33,8 +38,11 @@ export type SubmitAirtelLeadResult =
   | {
       success: false;
       error: string;
+      code?: string;
       duplicate?: boolean;
       existingLeadId?: string;
+      /** Form was saved locally for retry (block / network). */
+      draftSaved?: boolean;
     };
 
 export async function submitAirtelInboundLead(
@@ -71,9 +79,23 @@ export async function submitAirtelInboundLead(
     );
 
     if (error) {
+      const parsed = await parseEdgeFunctionInvokeError(error);
+      const keepDraft =
+        parsed.code === "TEAM_INSTALLER_REQUIRED" ||
+        parsed.code === "TEAM_INSTALLER_INELIGIBLE" ||
+        parsed.code === "TEAM_INSTALLER_MISSING" ||
+        parsed.code === "TEAM_DIRECT_ASSIGN_UNAVAILABLE" ||
+        /network|fetch|failed to send/i.test(parsed.message);
+      if (keepDraft) {
+        await saveAirtelLeadDraft(form);
+      }
       return {
         success: false,
-        error: error.message || "Could not submit lead",
+        error: parsed.message,
+        code: parsed.code,
+        duplicate: parsed.duplicate || undefined,
+        existingLeadId: parsed.existingLeadId,
+        draftSaved: keepDraft,
       };
     }
 
@@ -90,22 +112,43 @@ export async function submitAirtelInboundLead(
       };
     }
 
-    if (!data?.success || !data?.leadId) {
+    if (data?.success === false && data?.error) {
+      const code = typeof data.code === "string" ? data.code : undefined;
+      const keepDraft =
+        code === "TEAM_INSTALLER_REQUIRED" ||
+        code === "TEAM_INSTALLER_INELIGIBLE" ||
+        code === "TEAM_INSTALLER_MISSING" ||
+        code === "TEAM_DIRECT_ASSIGN_UNAVAILABLE";
+      if (keepDraft) await saveAirtelLeadDraft(form);
       return {
         success: false,
-        error: String(data?.error ?? "Lead submit failed"),
+        error: String(data.error),
+        code,
+        draftSaved: keepDraft,
       };
     }
 
+    if (!data?.success || !data?.leadId) {
+      await saveAirtelLeadDraft(form);
+      return {
+        success: false,
+        error: String(data?.error ?? "Lead submit failed"),
+        draftSaved: true,
+      };
+    }
+
+    await clearAirtelLeadDraft();
     return {
       success: true,
       leadId: String(data.leadId),
       dispatch: data.dispatch,
     };
   } catch (err) {
+    await saveAirtelLeadDraft(form);
     return {
       success: false,
       error: err instanceof Error ? err.message : "Could not submit lead",
+      draftSaved: true,
     };
   }
 }

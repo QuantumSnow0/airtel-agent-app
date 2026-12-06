@@ -10,41 +10,73 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { scaleFont, scaleHeight, scaleWidth } from "../lib/utils/responsive";
-import { supabase } from "../lib/supabase";
+import { getCachedAgentData } from "../lib/cache/agentCache";
+import { operationalIsInstaller } from "../lib/auth/workRoleCopy";
 import { fetchActiveOffers } from "../lib/services/leadDispatchService";
+import { supabase } from "../lib/supabase";
+import { scaleFont, scaleHeight, scaleWidth } from "../lib/utils/responsive";
+import { RegisterChooserModal } from "./installer-home/RegisterChooserModal";
 
-const GOLD = "#F5A623";
+const AIRTEL_RED = "#E11900";
 const BAR_BG = "#FFFFFF";
 const LABEL_INACTIVE = "#64748B";
 const ICON_INACTIVE = "#475569";
 const BORDER = "#E8ECF0";
 
-type TabKey = "dashboard" | "leads" | "registrations" | "profile";
+type TabKey =
+  | "dashboard"
+  | "leads"
+  | "registrations"
+  | "activity"
+  | "team"
+  | "profile";
 
 const TAB_CONFIG: Record<
   TabKey,
   { title: string; icon: keyof typeof MaterialIcons.glyphMap }
 > = {
   dashboard: { title: "Home", icon: "home" },
-  leads: { title: "Leads", icon: "campaign" },
+  leads: { title: "Leads", icon: "layers" },
   registrations: { title: "Records", icon: "receipt-long" },
-  profile: { title: "Profile", icon: "person" },
+  activity: { title: "Activity", icon: "history" },
+  team: { title: "Team", icon: "groups" },
+  profile: { title: "Profile", icon: "person-outline" },
 };
 
 /** Approximate total height above safe area — for FAB / scroll padding */
 export function getWamTabBarOffset(insetsBottom: number): number {
-  return scaleHeight(72) + Math.max(insetsBottom, scaleHeight(10));
+  return scaleHeight(78) + Math.max(insetsBottom, scaleHeight(10));
 }
 
 export function WamTabBar({ state, navigation }: BottomTabBarProps) {
   const insets = useSafeAreaInsets();
   const [offerCount, setOfferCount] = useState(0);
+  const [isInstaller, setIsInstaller] = useState(false);
+  const [registerOpen, setRegisterOpen] = useState(false);
 
   const bottomInset = Math.max(
     insets.bottom,
     Platform.OS === "android" ? scaleHeight(12) : scaleHeight(8),
   );
+
+  const refreshRole = useCallback(async () => {
+    const cached = await getCachedAgentData();
+    if (cached) {
+      setIsInstaller(operationalIsInstaller(cached));
+    }
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return;
+    const { data } = await supabase
+      .from("agents")
+      .select("is_installer, is_admin, is_super_admin, work_role_confirmed_at")
+      .eq("id", user.id)
+      .maybeSingle();
+    if (data) {
+      setIsInstaller(operationalIsInstaller(data));
+    }
+  }, []);
 
   const refreshOfferCount = useCallback(async () => {
     const {
@@ -59,6 +91,7 @@ export function WamTabBar({ state, navigation }: BottomTabBarProps) {
   }, []);
 
   useEffect(() => {
+    void refreshRole();
     void refreshOfferCount();
 
     let cancelled = false;
@@ -91,87 +124,155 @@ export function WamTabBar({ state, navigation }: BottomTabBarProps) {
       cancelled = true;
       if (channel) void supabase.removeChannel(channel);
     };
-  }, [refreshOfferCount]);
+  }, [refreshOfferCount, refreshRole]);
 
-  // Refresh badge when switching tabs (e.g. after accepting an offer).
   useEffect(() => {
     void refreshOfferCount();
-  }, [state.index, refreshOfferCount]);
+    void refreshRole();
+  }, [state.index, refreshOfferCount, refreshRole]);
 
-  return (
-    <View style={[styles.bar, { paddingBottom: bottomInset }]}>
-      {state.routes.map((route, index) => {
-        const focused = state.index === index;
-        const key = route.name as TabKey;
-        const config = TAB_CONFIG[key] ?? {
-          title: route.name,
-          icon: "circle" as const,
-        };
-        const showBadge = key === "leads" && offerCount > 0;
+  const activeColor = AIRTEL_RED;
 
-        const onPress = () => {
-          const event = navigation.emit({
-            type: "tabPress",
-            target: route.key,
-            canPreventDefault: true,
-          });
-          if (!focused && !event.defaultPrevented) {
-            if (Platform.OS !== "web") {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            }
+  const renderTab = (routeName: TabKey) => {
+    const route = state.routes.find((r) => r.name === routeName);
+    if (!route) return null;
+    const index = state.routes.findIndex((r) => r.key === route.key);
+    const focused = state.index === index;
+    const config = TAB_CONFIG[routeName];
+    const showBadge = routeName === "leads" && offerCount > 0;
+
+    const onPress = () => {
+      const event = navigation.emit({
+        type: "tabPress",
+        target: route.key,
+        canPreventDefault: true,
+      });
+      if (!focused && !event.defaultPrevented) {
+        if (Platform.OS !== "web") {
+          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        }
+        try {
+          if ("jumpTo" in navigation && typeof navigation.jumpTo === "function") {
+            navigation.jumpTo(route.name, route.params);
+          } else {
             navigation.navigate(route.name, route.params);
           }
-        };
+        } catch (error) {
+          console.warn("tab navigation failed", route.name, error);
+        }
+      }
+    };
 
-        const onLongPress = () => {
-          navigation.emit({
-            type: "tabLongPress",
-            target: route.key,
-          });
-        };
-
-        return (
-          <Pressable
-            key={route.key}
-            accessibilityRole="button"
-            accessibilityState={focused ? { selected: true } : {}}
-            accessibilityLabel={
-              showBadge ? `${config.title}, ${offerCount} offers` : config.title
-            }
-            onPress={onPress}
-            onLongPress={onLongPress}
-            style={styles.tab}
+    return (
+      <Pressable
+        key={route.key}
+        accessibilityRole="button"
+        accessibilityState={focused ? { selected: true } : {}}
+        accessibilityLabel={
+          showBadge ? `${config.title}, ${offerCount} offers` : config.title
+        }
+        onPress={onPress}
+        style={styles.tab}
+      >
+        <View style={styles.tabInner}>
+          <View
+            style={[
+              styles.iconWrap,
+              focused && {
+                backgroundColor: "rgba(225, 25, 0, 0.12)",
+              },
+            ]}
           >
-            <View style={styles.tabInner}>
-              <View style={[styles.iconWrap, focused && styles.iconWrapActive]}>
-                <MaterialIcons
-                  name={config.icon}
-                  size={scaleWidth(focused ? 24 : 22)}
-                  color={focused ? GOLD : ICON_INACTIVE}
-                />
-                {showBadge ? (
-                  <View style={styles.badge}>
-                    <Text style={styles.badgeText}>
-                      {offerCount > 9 ? "9+" : offerCount}
-                    </Text>
-                  </View>
-                ) : null}
+            <MaterialIcons
+              name={config.icon}
+              size={scaleWidth(focused ? 24 : 22)}
+              color={focused ? activeColor : ICON_INACTIVE}
+            />
+            {showBadge ? (
+              <View style={styles.badge}>
+                <Text style={styles.badgeText}>
+                  {offerCount > 9 ? "9+" : offerCount}
+                </Text>
               </View>
-              <Text
-                style={[
-                  styles.label,
-                  styles.labelFont,
-                  focused && styles.labelActive,
-                ]}
-                numberOfLines={1}
+            ) : null}
+          </View>
+          <Text
+            style={[
+              styles.label,
+              styles.labelFont,
+              focused && { color: activeColor },
+            ]}
+            numberOfLines={1}
+          >
+            {config.title}
+          </Text>
+        </View>
+      </Pressable>
+    );
+  };
+
+  return (
+    <>
+      <View style={[styles.bar, { paddingBottom: bottomInset }]}>
+        {isInstaller ? (
+          <>
+            {renderTab("dashboard")}
+            {renderTab("leads")}
+            <View style={styles.fabSlot}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Register"
+                onPress={() => {
+                  if (Platform.OS !== "web") {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                  }
+                  setRegisterOpen(true);
+                }}
+                style={styles.fab}
               >
-                {config.title}
+                <MaterialIcons name="add" size={scaleWidth(28)} color="#FFFFFF" />
+              </Pressable>
+              <Text style={[styles.label, styles.labelFont, styles.fabLabel]}>
+                Register
               </Text>
             </View>
-          </Pressable>
-        );
-      })}
-    </View>
+            {renderTab("team")}
+            {renderTab("profile")}
+          </>
+        ) : (
+          <>
+            {renderTab("dashboard")}
+            {renderTab("leads")}
+            <View style={styles.fabSlot}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Register"
+                onPress={() => {
+                  if (Platform.OS !== "web") {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                  }
+                  setRegisterOpen(true);
+                }}
+                style={styles.fab}
+              >
+                <MaterialIcons name="add" size={scaleWidth(28)} color="#FFFFFF" />
+              </Pressable>
+              <Text style={[styles.label, styles.labelFont, styles.fabLabel]}>
+                Register
+              </Text>
+            </View>
+            {renderTab("activity")}
+            {renderTab("profile")}
+          </>
+        )}
+      </View>
+
+      <RegisterChooserModal
+        visible={registerOpen}
+        onClose={() => setRegisterOpen(false)}
+        isInstaller={isInstaller}
+      />
+    </>
   );
 }
 
@@ -182,11 +283,11 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     flexDirection: "row",
-    alignItems: "center",
+    alignItems: "flex-end",
     backgroundColor: BAR_BG,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: BORDER,
-    paddingTop: scaleHeight(10),
+    paddingTop: scaleHeight(8),
     paddingHorizontal: scaleWidth(4),
     ...Platform.select({
       ios: {
@@ -220,8 +321,36 @@ const styles = StyleSheet.create({
     borderRadius: scaleWidth(21),
     marginBottom: scaleHeight(2),
   },
-  iconWrapActive: {
-    backgroundColor: "rgba(245, 166, 35, 0.18)",
+  fabSlot: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "flex-end",
+    paddingBottom: scaleHeight(6),
+  },
+  fab: {
+    width: scaleWidth(56),
+    height: scaleWidth(56),
+    borderRadius: scaleWidth(28),
+    backgroundColor: AIRTEL_RED,
+    alignItems: "center",
+    justifyContent: "center",
+    marginTop: -scaleHeight(22),
+    marginBottom: scaleHeight(2),
+    ...Platform.select({
+      ios: {
+        shadowColor: "#E11900",
+        shadowOffset: { width: 0, height: 6 },
+        shadowOpacity: 0.35,
+        shadowRadius: 10,
+      },
+      android: {
+        elevation: 8,
+      },
+      default: {},
+    }),
+  },
+  fabLabel: {
+    color: LABEL_INACTIVE,
   },
   badge: {
     position: "absolute",
@@ -250,8 +379,5 @@ const styles = StyleSheet.create({
   },
   labelFont: {
     fontFamily: "Inter_700Bold",
-  },
-  labelActive: {
-    color: GOLD,
   },
 });

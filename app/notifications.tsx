@@ -25,7 +25,25 @@ import {
   saveNotificationsToCache,
 } from "../lib/cache/notificationsCache";
 import { MaterialIcons } from "@expo/vector-icons";
+import { fetchLeadOpsRowsForNotifications } from "../lib/installer/leadOpsReportsService";
+import {
+  dedupeLeadOpsNotifications,
+  leadOpsEnrichmentForNotification,
+  leadOpsNotificationLeadIds,
+  type LeadOpsNotificationEnrichment,
+} from "../lib/notifications/leadOpsInApp";
+import {
+  OPERATIONAL_NOTIFICATION_LEAD_SELECT,
+  operationalStatusNotificationLeadIds,
+  type OperationalNotificationLead,
+} from "../lib/notifications/operationalStatusInApp";
 import type { AppNotification } from "../lib/notifications/types";
+import {
+  dedupeTeamChatNotifications,
+  teamChatInAppContextFromInbox,
+  type TeamChatInboxItem,
+} from "../lib/team-chat/teamChat";
+import { fetchTeamChatInbox } from "../lib/team-chat/teamChatService";
 
 export default function NotificationsScreen() {
   const router = useRouter();
@@ -34,8 +52,79 @@ export default function NotificationsScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [relatedLeads, setRelatedLeads] = useState<
+    Record<string, OperationalNotificationLead>
+  >({});
+  const [leadOpsByNotificationId, setLeadOpsByNotificationId] = useState<
+    Record<string, LeadOpsNotificationEnrichment>
+  >({});
+  const [teamChatInbox, setTeamChatInbox] = useState<TeamChatInboxItem[]>([]);
   const hasLoadedRef = useRef(false);
   const subscriptionRef = useRef<any>(null);
+
+  const loadNotificationEnrichment = async (
+    items: AppNotification[],
+  ) => {
+    const leadIds = [
+      ...new Set([
+        ...operationalStatusNotificationLeadIds(items),
+        ...leadOpsNotificationLeadIds(items),
+      ]),
+    ];
+    try {
+      const inbox = await fetchTeamChatInbox();
+      setTeamChatInbox(inbox.items);
+    } catch {
+      setTeamChatInbox([]);
+    }
+
+    if (!leadIds.length) {
+      setRelatedLeads({});
+      setLeadOpsByNotificationId({});
+      return;
+    }
+
+    let leads: Record<string, OperationalNotificationLead> = {};
+    try {
+      const { data, error } = await supabase
+        .from("inbound_leads")
+        .select(OPERATIONAL_NOTIFICATION_LEAD_SELECT)
+        .in("id", leadIds);
+      if (!error && Array.isArray(data)) {
+        for (const row of data as OperationalNotificationLead[]) {
+          if (row?.id) leads[row.id] = row;
+        }
+      }
+    } catch {
+      leads = {};
+    }
+    setRelatedLeads(leads);
+
+    const opsLeadIds = leadOpsNotificationLeadIds(items);
+    if (!opsLeadIds.length) {
+      setLeadOpsByNotificationId({});
+      return;
+    }
+    try {
+      const { reportsByLead, requestsByLead } =
+        await fetchLeadOpsRowsForNotifications(opsLeadIds);
+      const next: Record<string, LeadOpsNotificationEnrichment> = {};
+      for (const notification of items) {
+        const leadId =
+          notification.relatedId ||
+          String(notification.metadata?.leadId ?? "");
+        const enrichment = leadOpsEnrichmentForNotification(notification, {
+          customerName: leads[leadId]?.customer_name ?? null,
+          reports: reportsByLead[leadId] ?? [],
+          requests: requestsByLead[leadId] ?? [],
+        });
+        if (enrichment) next[notification.id] = enrichment;
+      }
+      setLeadOpsByNotificationId(next);
+    } catch {
+      setLeadOpsByNotificationId({});
+    }
+  };
 
   // Load real notifications from database
   useEffect(() => {
@@ -158,6 +247,7 @@ export default function NotificationsScreen() {
       // Save to cache
       await saveNotificationsToCache(notifications);
       setNotifications(notifications);
+      void loadNotificationEnrichment(notifications);
 
       // Automatically mark all unread notifications as read after a short delay
       // This ensures notifications are marked as read when viewed
@@ -204,6 +294,7 @@ export default function NotificationsScreen() {
       const notifications = (data || []).map(mapDbNotification);
 
       setNotifications(notifications);
+      void loadNotificationEnrichment(notifications);
 
       // Automatically mark all unread notifications as read when refreshed
       markNotificationsAsRead(notifications);
@@ -301,7 +392,10 @@ export default function NotificationsScreen() {
     });
   };
 
-  const unreadCount = notifications.filter((n) => !n.isRead).length;
+  const visibleNotifications = dedupeTeamChatNotifications(
+    dedupeLeadOpsNotifications(notifications),
+  );
+  const unreadCount = visibleNotifications.filter((n) => !n.isRead).length;
 
   const createStyles = () => {
     const responsivePadding = getResponsivePadding();
@@ -470,7 +564,7 @@ export default function NotificationsScreen() {
             <ActivityIndicator size="large" color="#0066CC" />
             <Text style={styles.loadingText}>Loading notifications...</Text>
           </View>
-        ) : notifications.length === 0 ? (
+        ) : visibleNotifications.length === 0 ? (
           <View style={styles.emptyState}>
             <MaterialIcons
               name="notifications-none"
@@ -483,10 +577,25 @@ export default function NotificationsScreen() {
             </Text>
           </View>
         ) : (
-          notifications.map((notification) => (
+          visibleNotifications.map((notification) => (
             <NotificationCard
               key={notification.id}
               notification={notification}
+              relatedLead={
+                relatedLeads[
+                  notification.relatedId ||
+                    String(notification.metadata?.leadId ?? "")
+                ] ?? null
+              }
+              leadOps={leadOpsByNotificationId[notification.id] ?? null}
+              teamChatSenderName={
+                teamChatInAppContextFromInbox(notification, teamChatInbox)
+                  ?.teamChatSenderName ?? null
+              }
+              teamChatPreview={
+                teamChatInAppContextFromInbox(notification, teamChatInbox)
+                  ?.teamChatPreview ?? null
+              }
               onPress={handleNotificationPress}
             />
           ))

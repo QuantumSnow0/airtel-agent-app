@@ -1,21 +1,14 @@
 import { supabase } from "../supabase";
+import {
+  inboundLeadToHomeActivities,
+  type HomeActivity,
+} from "./homeActivityMapping";
 
-export type HomeActivityKind =
-  | "payment"
-  | "registration"
-  | "installation"
-  | "lead_accepted"
-  | "lead_kyc"
-  | "lead_install";
-
-export type HomeActivity = {
-  id: string;
-  kind: HomeActivityKind;
-  title: string;
-  subtitle: string;
-  at: string;
-  href?: string;
-};
+export type {
+  HomeActivity,
+  HomeActivityKind,
+} from "./homeActivityMapping";
+export { inboundLeadToHomeActivities } from "./homeActivityMapping";
 
 function iso(value: string | null | undefined): string | null {
   if (!value) return null;
@@ -54,7 +47,7 @@ export async function fetchHomeActivities(
     supabase
       .from("inbound_leads")
       .select(
-        "id, customer_name, status, product, accepted_at, kyc_completed_at, installed_at, updated_at",
+        "id, customer_name, status, product, source, created_at, accepted_at, kyc_completed_at, installed_at, updated_at, submitted_by_agent_id, attributed_agent_id, responsible_installer_id, assigned_agent_id, metadata",
       )
       .eq("assigned_agent_id", agentId)
       .order("updated_at", { ascending: false })
@@ -147,16 +140,129 @@ export async function fetchHomeActivities(
   }
 
   for (const row of leadsRes.data ?? []) {
+    activities.push(...inboundLeadToHomeActivities(row));
+  }
+
+  activities.sort(
+    (a, b) => new Date(b.at).getTime() - new Date(a.at).getTime(),
+  );
+
+  return activities.slice(0, limit);
+}
+
+/**
+ * Agent Activity tab: registrations + leads the agent submitted.
+ * Omits payment/earnings events.
+ */
+export async function fetchAgentActivities(
+  agentId: string,
+  limit = 40,
+): Promise<HomeActivity[]> {
+  const activities: HomeActivity[] = [];
+
+  const [airtelRes, safRes, leadsRes] = await Promise.all([
+    supabase
+      .from("customer_registrations")
+      .select(
+        "id, customer_name, status, created_at, updated_at, preferred_package",
+      )
+      .eq("agent_id", agentId)
+      .eq("commission_exempt", false)
+      .order("created_at", { ascending: false })
+      .limit(15),
+    supabase
+      .from("safaricom_registrations")
+      .select("id, customer_name, status, created_at, service_package")
+      .eq("agent_id", agentId)
+      .order("created_at", { ascending: false })
+      .limit(15),
+    supabase
+      .from("inbound_leads")
+      .select(
+        "id, customer_name, status, product, created_at, accepted_at, kyc_completed_at, installed_at, updated_at",
+      )
+      .eq("submitted_by_agent_id", agentId)
+      .order("updated_at", { ascending: false })
+      .limit(30),
+  ]);
+
+  if (airtelRes.error) {
+    console.warn("agentActivities airtel regs:", airtelRes.error.message);
+  }
+  if (safRes.error) {
+    console.warn("agentActivities safaricom regs:", safRes.error.message);
+  }
+  if (leadsRes.error) {
+    console.warn("agentActivities leads:", leadsRes.error.message);
+  }
+
+  for (const row of airtelRes.data ?? []) {
+    const created = iso(row.created_at);
+    if (created) {
+      activities.push({
+        id: `airtel-reg-${row.id}`,
+        kind: "registration",
+        title: "Customer onboarded",
+        subtitle: `${row.customer_name || "Customer"} · Airtel${
+          row.preferred_package ? ` ${row.preferred_package}` : ""
+        }`,
+        at: created,
+        href: `/registration/${row.id}?source=airtel`,
+      });
+    }
+    if (row.status === "installed") {
+      const installed = iso(row.updated_at) ?? created;
+      if (installed) {
+        activities.push({
+          id: `airtel-inst-${row.id}`,
+          kind: "installation",
+          title: "Installation confirmed",
+          subtitle: `${row.customer_name || "Customer"} · Airtel`,
+          at: installed,
+          href: `/registration/${row.id}?source=airtel`,
+        });
+      }
+    }
+  }
+
+  for (const row of safRes.data ?? []) {
+    const created = iso(row.created_at);
+    if (created) {
+      activities.push({
+        id: `saf-reg-${row.id}`,
+        kind: "registration",
+        title: "Customer onboarded",
+        subtitle: `${row.customer_name || "Customer"} · Safaricom`,
+        at: created,
+        href: `/registration/${row.id}?source=safaricom`,
+      });
+    }
+    if (row.status === "installed") {
+      const installed = created;
+      if (installed) {
+        activities.push({
+          id: `saf-inst-${row.id}`,
+          kind: "installation",
+          title: "Installation confirmed",
+          subtitle: `${row.customer_name || "Customer"} · Safaricom`,
+          at: installed,
+          href: `/registration/${row.id}?source=safaricom`,
+        });
+      }
+    }
+  }
+
+  for (const row of leadsRes.data ?? []) {
     const product =
       row.product === "safaricom" ? "Safaricom lead" : "Airtel lead";
-    const accepted = iso(row.accepted_at);
-    if (accepted) {
+    const created = iso(row.created_at);
+    if (created) {
       activities.push({
-        id: `lead-acc-${row.id}`,
+        id: `lead-sub-${row.id}`,
         kind: "lead_accepted",
-        title: "Lead accepted",
+        title: "Lead submitted",
         subtitle: `${row.customer_name || "Customer"} · ${product}`,
-        at: accepted,
+        at: created,
         href: `/lead/${row.id}`,
       });
     }

@@ -24,6 +24,17 @@ import {
   promptLeadOfferModal,
 } from "../dispatch/leadOfferBridge";
 import {
+  extractInvitationIdFromPushData,
+  isTeamInvitationNotificationData,
+  promptTeamInviteModal,
+} from "../dispatch/teamInviteBridge";
+import { promptTeamHandoverModal } from "../dispatch/teamHandoverBridge";
+import {
+  extractTeamLeadIdFromPushData,
+  isTeamLeadAssignedNotificationData,
+  promptTeamLeadModal,
+} from "../dispatch/teamLeadBridge";
+import {
   ANDROID_LEAD_OFFER_CHANNEL_ID,
   PUSH_LEAD_OFFER_SOUND_FILENAME,
 } from "../config/leadAlertConfig";
@@ -35,6 +46,7 @@ import {
   formatNotificationDisplay,
   mapDbNotification,
 } from "../notifications/presentation";
+import { teamChatCopyFromStoredNotification } from "../team-chat/teamChat";
 import { ensureLeadOfferNotificationCategory } from "../notifications/leadOfferCategories";
 import {
   LEAD_OFFER_ACTION_ACCEPT,
@@ -87,21 +99,29 @@ Notifications.setNotificationHandler({
       | Record<string, unknown>
       | undefined;
     const isLeadOffer = isLeadOfferNotificationData(data);
+    const isTeamLead = isTeamLeadAssignedNotificationData(data);
     const appActive = AppState.currentState === "active";
 
     // App open → full-screen modal + in-app alert loop (not the notification shade).
-    if (isLeadOffer && appActive) {
+    if (isTeamLead && appActive) {
+      promptTeamLeadModal(extractTeamLeadIdFromPushData(data), {
+        playSound: true,
+      });
+    } else if (isLeadOffer && appActive) {
       promptLeadOfferModal(extractOfferIdFromPushData(data));
     } else if (isLeadOffer && data) {
       requestRichLeadOfferUpgrade(data);
     }
 
+    const suppressOsChrome =
+      (isLeadOffer || isTeamLead) && appActive;
+
     return {
-      shouldShowAlert: !isLeadOffer || !appActive,
-      shouldPlaySound: true,
+      shouldShowAlert: !suppressOsChrome,
+      shouldPlaySound: isTeamLead && appActive ? false : true,
       shouldSetBadge: true,
-      shouldShowBanner: !isLeadOffer || !appActive,
-      shouldShowList: !isLeadOffer || !appActive,
+      shouldShowBanner: !suppressOsChrome,
+      shouldShowList: !suppressOsChrome,
     };
   },
 });
@@ -358,6 +378,18 @@ function isLeadOfferRecord(record: AgentNotificationRecord): boolean {
   return record.type === "LEAD_OFFER";
 }
 
+function isTeamInvitationRecord(record: AgentNotificationRecord): boolean {
+  return record.type === "TEAM_INVITATION";
+}
+
+function isTeamLeadAssignedRecord(record: AgentNotificationRecord): boolean {
+  return record.type === "LEAD_TEAM_ASSIGNED";
+}
+
+function isTeamHandoverRequestedRecord(record: AgentNotificationRecord): boolean {
+  return record.type === "TEAM_LEAD_HANDOVER_REQUESTED";
+}
+
 async function scheduleOsNotification(
   record: AgentNotificationRecord,
   options: { channelId: string; sound: string },
@@ -454,7 +486,18 @@ export async function presentLeadOfferReminder(offerId: string): Promise<void> {
 export async function presentLocalNotification(
   record: AgentNotificationRecord,
 ): Promise<void> {
-  await scheduleOsNotification(record, {
+  const payload =
+    record.type === "TEAM_CHAT_MESSAGE"
+      ? {
+          ...record,
+          ...teamChatCopyFromStoredNotification({
+            title: record.title,
+            message: record.message,
+            metadata: (record.metadata ?? {}) as Record<string, unknown>,
+          }),
+        }
+      : record;
+  await scheduleOsNotification(payload, {
     channelId: ANDROID_NOTIFICATION_CHANNEL_ID,
     sound: "default",
   });
@@ -504,6 +547,41 @@ export function subscribeToNotificationAlerts(agentId: string): void {
           return;
         }
 
+        if (isTeamInvitationRecord(record)) {
+          const meta = (record.metadata ?? {}) as Record<string, unknown>;
+          const invitationId =
+            (typeof meta.invitationId === "string" && meta.invitationId) ||
+            (record.related_id ? String(record.related_id) : null);
+          if (AppState.currentState === "active") {
+            promptTeamInviteModal(invitationId);
+          }
+          // Background: keep the existing Expo/OS TEAM_INVITATION push.
+          return;
+        }
+
+        if (isTeamLeadAssignedRecord(record)) {
+          const meta = (record.metadata ?? {}) as Record<string, unknown>;
+          const leadId =
+            (typeof meta.leadId === "string" && meta.leadId) ||
+            (record.related_id ? String(record.related_id) : null);
+          if (AppState.currentState === "active") {
+            promptTeamLeadModal(leadId, { playSound: true });
+          }
+          // Background: Expo/OS LEAD_TEAM_ASSIGNED push already plays the lead sound.
+          return;
+        }
+
+        if (isTeamHandoverRequestedRecord(record)) {
+          const meta = (record.metadata ?? {}) as Record<string, unknown>;
+          const handoverId =
+            (typeof meta.handoverId === "string" && meta.handoverId) ||
+            (record.related_id ? String(record.related_id) : null);
+          if (AppState.currentState === "active") {
+            promptTeamHandoverModal(handoverId);
+          }
+          return;
+        }
+
         void presentLocalNotification(record);
       },
     )
@@ -542,12 +620,23 @@ export function ensureNotificationListeners(
         | Record<string, unknown>
         | undefined;
 
-      if (isLeadOfferNotificationData(data)) {
+      if (isTeamLeadAssignedNotificationData(data)) {
+        if (AppState.currentState === "active") {
+          promptTeamLeadModal(extractTeamLeadIdFromPushData(data), {
+            playSound: true,
+          });
+        }
+      } else if (isLeadOfferNotificationData(data)) {
         if (AppState.currentState === "active") {
           promptLeadOfferModal(extractOfferIdFromPushData(data));
-        } else {
+        } else if (data) {
           requestRichLeadOfferUpgrade(data);
         }
+      } else if (
+        isTeamInvitationNotificationData(data) &&
+        AppState.currentState === "active"
+      ) {
+        promptTeamInviteModal(extractInvitationIdFromPushData(data));
       }
 
       const notificationId = data?.notificationId;

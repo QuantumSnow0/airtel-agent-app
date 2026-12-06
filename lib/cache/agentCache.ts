@@ -22,6 +22,14 @@ export interface CachedAgentData {
   available_balance?: number | null;
   working_place?: unknown | null;
   working_place_updated_at?: string | null;
+  /** Installer role flag from agents.is_installer (Phase 1A+). */
+  is_installer?: boolean | null;
+  is_admin?: boolean | null;
+  is_super_admin?: boolean | null;
+  requested_is_installer?: boolean | null;
+  pending_role_change_is_installer?: boolean | null;
+  work_role_confirmed_at?: string | null;
+  work_role_onboarding_at?: string | null;
 }
 
 /**

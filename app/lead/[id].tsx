@@ -1,3 +1,4 @@
+import { MaterialIcons } from "@expo/vector-icons";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -16,10 +17,47 @@ import {
   View,
 } from "react-native";
 import DateTimePicker from "@react-native-community/datetimepicker";
+import * as Notifications from "expo-notifications";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { AgentTeamLeadDetailsView } from "../../components/lead-detail/AgentTeamLeadDetailsView";
+import { RequestReassignmentSheet } from "../../components/lead-detail/RequestReassignmentSheet";
+import { ReportIssueSheet } from "../../components/lead-detail/ReportIssueSheet";
+import { TeamLeadDetailsView } from "../../components/lead-detail/TeamLeadDetailsView";
+import { UpdateStatusSheet } from "../../components/lead-detail/UpdateStatusSheet";
 import { supabase } from "../../lib/supabase";
 import { fetchInboundLeadById } from "../../lib/dispatch/leadDetailService";
+import {
+  fetchHandlingInstallerContact,
+  type TeamLeadPartyProfile,
+} from "../../lib/installer/teamLeadAttribution";
+import {
+  currentHandlingInstallerId,
+  isTeamDirectAssignedLead,
+  originatingAgentId,
+  resolveTeamLeadViewerRole,
+  type TeamLeadViewerRole,
+} from "../../lib/installer/teamLeadClassification";
+import { isOperationalTerminal } from "../../lib/installer/leadOperationalStatus";
+import { type TeamLeadHandover } from "../../lib/installer/teamLeadHandover";
+import {
+  canReportLeadIssue,
+  canRequestLeadReassignment,
+  latestPendingReassignment,
+  mapLeadOpsRpcError,
+  type LeadIssueReport,
+  type LeadReassignmentRequest,
+} from "../../lib/installer/leadOpsReports";
+import {
+  fetchLeadIssueReports,
+  fetchLeadReassignmentRequests,
+  withdrawLeadReassignmentRequest,
+} from "../../lib/installer/leadOpsReportsService";
+import {
+  cancelTeamLeadHandover,
+  fetchPendingTeamLeadHandover,
+} from "../../lib/installer/teamLeadHandoverService";
+import { fetchTeamLeadSubmitterName } from "../../lib/installer/teamLeadService";
 import type {
   InboundLead,
   LeadOutcomeAction,
@@ -27,6 +65,7 @@ import type {
 import {
   LEAD_STATUS_COLORS,
   formatLeadStatusLabel,
+  leadStatusChipColors,
 } from "../../constants/leadStatuses";
 import {
   releaseReasonLabel,
@@ -107,7 +146,18 @@ function DetailRow({ label, value }: { label: string; value?: string | null }) {
 export default function InboundLeadDetailScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const params = useLocalSearchParams<{
+    id: string;
+    opsReport?: string | string[];
+    opsRequest?: string | string[];
+  }>();
+  const id = Array.isArray(params.id) ? params.id[0] : params.id;
+  const focusedIssueReportId = Array.isArray(params.opsReport)
+    ? params.opsReport[0]
+    : params.opsReport;
+  const focusedRequestId = Array.isArray(params.opsRequest)
+    ? params.opsRequest[0]
+    : params.opsRequest;
   const [lead, setLead] = useState<InboundLead | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -130,6 +180,21 @@ export default function InboundLeadDetailScreen() {
   const [showDatePicker, setShowDatePicker] = useState(Platform.OS === "ios");
   const [deferNotes, setDeferNotes] = useState("");
   const [agentWorkingPlace, setAgentWorkingPlace] = useState<unknown>(null);
+  const [submitterName, setSubmitterName] = useState<string | null>(null);
+  const [viewerRole, setViewerRole] = useState<TeamLeadViewerRole>("none");
+  const [installerContact, setInstallerContact] =
+    useState<TeamLeadPartyProfile | null>(null);
+  const [teamReminderOpen, setTeamReminderOpen] = useState(false);
+  const [teamStatusOpen, setTeamStatusOpen] = useState(false);
+  const [reassignOpen, setReassignOpen] = useState(false);
+  const [reportIssueOpen, setReportIssueOpen] = useState(false);
+  const [reassignmentRequests, setReassignmentRequests] = useState<
+    LeadReassignmentRequest[]
+  >([]);
+  const [issueReports, setIssueReports] = useState<LeadIssueReport[]>([]);
+  const [pendingHandover, setPendingHandover] =
+    useState<TeamLeadHandover | null>(null);
+  const [viewerId, setViewerId] = useState<string | null>(null);
   const [installDisplayKes, setInstallDisplayKes] = useState<number | null>(
     null,
   );
@@ -152,6 +217,7 @@ export default function InboundLeadDetailScreen() {
       router.replace("/login" as any);
       return;
     }
+    setViewerId(user.id);
     const [result, cfg] = await Promise.all([
       fetchInboundLeadById(id),
       fetchDispatchConfig(),
@@ -160,6 +226,8 @@ export default function InboundLeadDetailScreen() {
       setError(result.error ?? "Lead not found");
       setLead(null);
       setInstallDisplayKes(null);
+      setReassignmentRequests([]);
+      setIssueReports([]);
     } else {
       applyLead(result.lead);
       setInstallDisplayKes(
@@ -171,6 +239,52 @@ export default function InboundLeadDetailScreen() {
           receiverFees: cfg.receiverFees,
         }),
       );
+      if (isTeamDirectAssignedLead(result.lead)) {
+        setPendingHandover(await fetchPendingTeamLeadHandover(result.lead.id));
+        const role = resolveTeamLeadViewerRole({
+          viewerId: user.id,
+          lead: result.lead,
+        });
+        setViewerRole(role);
+        if (role === "none") {
+          setError("Lead not found");
+          setLead(null);
+          setSubmitterName(null);
+          setInstallerContact(null);
+        } else if (role === "installer") {
+          const name = await fetchTeamLeadSubmitterName(
+            originatingAgentId(result.lead),
+          );
+          setSubmitterName(name);
+          setInstallerContact(null);
+        } else {
+          setSubmitterName(null);
+          setInstallerContact(
+            await fetchHandlingInstallerContact(
+              user.id,
+              currentHandlingInstallerId(result.lead),
+            ),
+          );
+        }
+        if (role !== "none") {
+          const [requests, reports] = await Promise.all([
+            fetchLeadReassignmentRequests(result.lead.id),
+            fetchLeadIssueReports(result.lead.id),
+          ]);
+          setReassignmentRequests(requests.requests);
+          setIssueReports(reports.reports);
+        } else {
+          setReassignmentRequests([]);
+          setIssueReports([]);
+        }
+      } else {
+        setViewerRole("none");
+        setSubmitterName(null);
+        setInstallerContact(null);
+        setPendingHandover(null);
+        setReassignmentRequests([]);
+        setIssueReports([]);
+      }
     }
   }, [applyLead, id, router]);
 
@@ -328,6 +442,34 @@ export default function InboundLeadDetailScreen() {
     });
   };
 
+  const confirmTeamLocalReminder = async () => {
+    if (!lead) return;
+    try {
+      await Notifications.scheduleNotificationAsync({
+        content: {
+          title: "Team lead reminder",
+          body: `Call ${lead.customer_name}`,
+          data: {
+            type: "LEAD_TEAM_ASSIGNED",
+            leadId: lead.id,
+            relatedId: lead.id,
+          },
+        },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DATE,
+          date: callbackDate,
+        },
+      });
+    } catch {
+      // Permission or scheduler failure — still confirm the date locally.
+    }
+    setTeamReminderOpen(false);
+    Alert.alert(
+      "Reminder set",
+      `We'll remind you on this device on ${formatCallbackLabel(callbackDate.toISOString())}. This lead stays assigned to you.`,
+    );
+  };
+
   const confirmRelease = () => {
     if (!releaseReason) {
       Alert.alert("Choose a reason", "Select why you are releasing this lead.");
@@ -348,13 +490,8 @@ export default function InboundLeadDetailScreen() {
     return value.startsWith("+") ? value : `+${digits}`;
   };
 
-  const handleCallCustomer = async () => {
+  const dialCustomer = async () => {
     if (!lead) return;
-    // Mark call intent even if the dialer check fails
-    // (Android 11+ canOpenURL is unreliable for tel: without package queries).
-    setCallInitiated(true);
-    void runOutcome("call_started");
-
     const dialPhone = formatDialablePhone(lead.primary_phone);
     try {
       await Linking.openURL(`tel:${dialPhone}`);
@@ -364,6 +501,15 @@ export default function InboundLeadDetailScreen() {
         `Open your phone app and dial ${dialPhone}`,
       );
     }
+  };
+
+  const handleCallCustomer = async () => {
+    if (!lead) return;
+    // Mark call intent even if the dialer check fails
+    // (Android 11+ canOpenURL is unreliable for tel: without package queries).
+    setCallInitiated(true);
+    void runOutcome("call_started");
+    await dialCustomer();
   };
 
   const handleMarkInstalled = () => {
@@ -385,12 +531,11 @@ export default function InboundLeadDetailScreen() {
     void runOutcome("installed", { safaricomImei: deviceImei });
   };
 
-  const statusStyle =
-    LEAD_STATUS_COLORS[lead?.status ?? "assigned"] ??
-    LEAD_STATUS_COLORS.assigned;
+  const statusStyle = lead
+    ? leadStatusChipColors(lead)
+    : LEAD_STATUS_COLORS.assigned;
 
-  const isTerminal =
-    lead?.status === "installed" || lead?.status === "pending_install";
+  const isTerminal = lead ? isOperationalTerminal(lead) : false;
   const isDeferred = lead?.status === "deferred";
   const awaitingAdminConfirm = lead?.status === "pending_install";
   const hasCalled = Boolean(callInitiated || lead?.call_initiated_at);
@@ -409,12 +554,36 @@ export default function InboundLeadDetailScreen() {
   };
 
   return (
-    <View style={[styles.container, { paddingTop: insets.top }]}>
+    <View
+      style={[
+        styles.container,
+        {
+          paddingTop: insets.top,
+          backgroundColor: viewerRole === "agent" ? "#F8FAFC" : "#F5F7FA",
+        },
+      ]}
+    >
       <View style={styles.header}>
         <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
-          <Text style={styles.backBtnText}>←</Text>
+          <Text
+            style={[
+              styles.backBtnText,
+              viewerRole === "agent" && { color: "#0F172A" },
+            ]}
+          >
+            ←
+          </Text>
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>Inbound lead</Text>
+        <Text
+          style={[
+            styles.headerTitle,
+            viewerRole === "agent" && { color: "#0F172A" },
+          ]}
+        >
+          {lead && isTeamDirectAssignedLead(lead)
+            ? "Lead Details"
+            : "Inbound lead"}
+        </Text>
         <View style={styles.headerSpacer} />
       </View>
 
@@ -429,7 +598,10 @@ export default function InboundLeadDetailScreen() {
         keyboardDismissMode="on-drag"
         contentContainerStyle={[
           styles.content,
-          { paddingBottom: insets.bottom + 120 },
+          {
+            paddingBottom:
+              insets.bottom + (viewerRole === "agent" ? 88 : 120),
+          },
         ]}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
@@ -439,6 +611,180 @@ export default function InboundLeadDetailScreen() {
           <ActivityIndicator size="large" color="#0066CC" />
         ) : error ? (
           <Text style={styles.errorText}>{error}</Text>
+        ) : lead &&
+          isTeamDirectAssignedLead(lead) &&
+          viewerRole === "agent" ? (
+          <AgentTeamLeadDetailsView
+            lead={lead}
+            installer={installerContact}
+            onCallCustomer={() => void dialCustomer()}
+            pendingReassignment={latestPendingReassignment(reassignmentRequests)}
+            focusedReassignment={
+              focusedRequestId
+                ? reassignmentRequests.find((row) => row.id === focusedRequestId) ??
+                  null
+                : null
+            }
+            issueReports={issueReports}
+            focusedIssueReportId={focusedIssueReportId ?? null}
+          />
+        ) : lead &&
+          isTeamDirectAssignedLead(lead) &&
+          viewerRole === "installer" ? (
+          <>
+          <TeamLeadDetailsView
+            lead={lead}
+            submitterName={submitterName}
+            hasCalled={hasCalled}
+            hasContacted={hasContacted}
+            canSubmitInstall={canSubmitInstall}
+            isTerminal={isTerminal}
+            actionLoading={actionLoading}
+            onCallCustomer={() => void handleCallCustomer()}
+            onCallLater={() => {
+              const d = new Date();
+              d.setDate(d.getDate() + 1);
+              setCallbackDate(d);
+              setShowDatePicker(Platform.OS === "ios");
+              setTeamReminderOpen(true);
+            }}
+            onUpdateStatus={() => {
+              if (viewerId && lead.assigned_agent_id !== viewerId) {
+                Alert.alert(
+                  "Not your lead",
+                  "Only the current handling installer can update status.",
+                );
+                return;
+              }
+              if (isTerminal) {
+                Alert.alert(
+                  "Update Status",
+                  "This lead is already in a final status.",
+                );
+                return;
+              }
+              if (lead.product === "safaricom") {
+                Alert.alert(
+                  "Update Status",
+                  "Safaricom orders are handled by WAM Admin.",
+                );
+                return;
+              }
+              setTeamStatusOpen(true);
+            }}
+            onReassign={() => setReassignOpen(true)}
+            onReportIssue={() => setReportIssueOpen(true)}
+            reassign={canRequestLeadReassignment({
+              isCurrentHandler: Boolean(
+                viewerId && lead.assigned_agent_id === viewerId,
+              ),
+              isOriginatingAgent: originatingAgentId(lead) === viewerId,
+              product: lead.product,
+              isTerminal,
+              pendingRequest: Boolean(
+                latestPendingReassignment(reassignmentRequests),
+              ),
+            })}
+            reportIssue={canReportLeadIssue({
+              isParticipant: Boolean(
+                viewerId && lead.assigned_agent_id === viewerId,
+              ),
+              product: lead.product,
+            })}
+            pendingReassignment={latestPendingReassignment(reassignmentRequests)}
+            focusedReassignment={
+              focusedRequestId
+                ? reassignmentRequests.find((row) => row.id === focusedRequestId) ??
+                  null
+                : null
+            }
+            issueReports={issueReports}
+            focusedIssueReportId={focusedIssueReportId ?? null}
+            onWithdrawReassignment={
+              latestPendingReassignment(reassignmentRequests)
+                ? () => {
+                    const pending = latestPendingReassignment(reassignmentRequests);
+                    if (!pending) return;
+                    Alert.alert(
+                      "Withdraw request?",
+                      "WAM Admin will no longer see this reassignment request. You stay assigned.",
+                      [
+                        { text: "Keep request", style: "cancel" },
+                        {
+                          text: "Withdraw",
+                          style: "destructive",
+                          onPress: () => {
+                            void withdrawLeadReassignmentRequest(pending.id).then(
+                              (result) => {
+                                if (!result.ok) {
+                                  const mapped = mapLeadOpsRpcError(result.error);
+                                  Alert.alert(mapped.title, mapped.body);
+                                  return;
+                                }
+                                void loadLead();
+                              },
+                            );
+                          },
+                        },
+                      ],
+                    );
+                  }
+                : undefined
+            }
+            pendingHandoverLabel={
+              pendingHandover?.status === "pending"
+                ? `Waiting for the selected installer to accept.${
+                    pendingHandover.reason ? ` Reason: ${pendingHandover.reason}` : ""
+                  }`
+                : null
+            }
+            onCancelHandover={
+              pendingHandover?.status === "pending"
+                ? () => {
+                    Alert.alert(
+                      "Cancel handover?",
+                      "You will remain the current handler.",
+                      [
+                        { text: "Keep waiting", style: "cancel" },
+                        {
+                          text: "Cancel request",
+                          style: "destructive",
+                          onPress: () => {
+                            void cancelTeamLeadHandover(pendingHandover.id).then(
+                              (res) => {
+                                if (res.error) {
+                                  Alert.alert("Could not cancel", res.error);
+                                  return;
+                                }
+                                setPendingHandover(null);
+                              },
+                            );
+                          },
+                        },
+                      ],
+                    );
+                  }
+                : undefined
+            }
+          />
+            {awaitingAdminConfirm ? (
+              <View style={styles.section}>
+                <Text style={styles.sectionTitle}>Install submitted</Text>
+                <DetailRow label="SR number" value={lead.airtel_sr_number} />
+                <DetailRow label="IMEI" value={lead.safaricom_imei} />
+                <Text style={styles.awaitingText}>
+                  Waiting for admin to confirm installation.
+                </Text>
+              </View>
+            ) : null}
+            {lead.status === "installed" ? (
+              <View style={styles.section}>
+                <Text style={styles.sectionTitle}>Install confirmed</Text>
+                <DetailRow label="SR number" value={lead.airtel_sr_number} />
+                <DetailRow label="IMEI" value={lead.safaricom_imei} />
+              </View>
+            ) : null}
+          </>
         ) : lead ? (
           <>
             <View style={styles.heroCard}>
@@ -447,7 +793,7 @@ export default function InboundLeadDetailScreen() {
                 style={[styles.statusChip, { backgroundColor: statusStyle.bg }]}
               >
                 <Text style={[styles.statusChipText, { color: statusStyle.text }]}>
-                  {formatLeadStatusLabel(lead.status)}
+                  {formatLeadStatusLabel(lead)}
                 </Text>
               </View>
               <Text style={styles.productBadge}>
@@ -714,6 +1060,41 @@ export default function InboundLeadDetailScreen() {
         ) : null}
       </ScrollView>
       </KeyboardAvoidingView>
+      {viewerRole === "agent" && lead && !loading && !error ? (
+        <View
+          style={[
+            styles.agentFooter,
+            { paddingBottom: Math.max(insets.bottom, 10) },
+          ]}
+        >
+          <TouchableOpacity
+            style={styles.agentReportBtn}
+            onPress={() => {
+              const allowed = canReportLeadIssue({
+                isParticipant: true,
+                product: lead.product,
+              });
+              if (!allowed.enabled) {
+                Alert.alert("Report Issue", allowed.reason);
+                return;
+              }
+              setReportIssueOpen(true);
+            }}
+            accessibilityLabel="Report Issue"
+          >
+            <MaterialIcons name="outlined-flag" size={scaleWidth(18)} color="#0F172A" />
+            <Text style={styles.agentReportText}>Report Issue</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.agentCallBtn}
+            onPress={() => void dialCustomer()}
+            accessibilityLabel="Call Customer"
+          >
+            <MaterialIcons name="phone" size={scaleWidth(18)} color="#FFFFFF" />
+            <Text style={styles.agentCallText}>Call Customer</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
 
       <Modal
         visible={releaseOpen}
@@ -896,6 +1277,108 @@ export default function InboundLeadDetailScreen() {
           </Pressable>
         </Pressable>
       </Modal>
+
+      <Modal
+        visible={teamReminderOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setTeamReminderOpen(false)}
+      >
+        <Pressable
+          style={styles.releaseBackdrop}
+          onPress={() => setTeamReminderOpen(false)}
+        >
+          <Pressable
+            style={[
+              styles.releaseSheet,
+              { paddingBottom: Math.max(insets.bottom, 16) },
+            ]}
+            onPress={(e) => e.stopPropagation()}
+          >
+            <View style={styles.releaseHandle} />
+            <Text style={styles.releaseTitle}>Call later</Text>
+            <Text style={styles.releaseSubtitle}>
+              Set a reminder on this device. This customer stays assigned to you.
+            </Text>
+            <Text style={styles.releaseNotesLabel}>Remind me on</Text>
+            {Platform.OS === "android" && !showDatePicker ? (
+              <TouchableOpacity
+                style={styles.datePickBtn}
+                onPress={() => setShowDatePicker(true)}
+              >
+                <Text style={styles.datePickBtnText}>
+                  {formatCallbackLabel(callbackDate.toISOString())}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+            {(showDatePicker || Platform.OS === "ios") && (
+              <DateTimePicker
+                value={callbackDate}
+                mode="date"
+                display={Platform.OS === "ios" ? "spinner" : "default"}
+                minimumDate={new Date()}
+                onChange={(_event, selected) => {
+                  if (Platform.OS === "android") setShowDatePicker(false);
+                  if (selected) setCallbackDate(selected);
+                }}
+              />
+            )}
+            <TouchableOpacity
+              style={styles.releaseConfirmBtn}
+              onPress={() => void confirmTeamLocalReminder()}
+            >
+              <Text style={styles.releaseConfirmText}>Save reminder</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.releaseCancelBtn}
+              onPress={() => setTeamReminderOpen(false)}
+            >
+              <Text style={styles.releaseCancelText}>Cancel</Text>
+            </TouchableOpacity>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {lead ? (
+        <UpdateStatusSheet
+          visible={teamStatusOpen}
+          lead={lead}
+          isCurrentHandler={Boolean(viewerId && lead.assigned_agent_id === viewerId)}
+          hasContacted={hasContacted}
+          orderId={srNumber}
+          onOrderIdChange={setSrNumber}
+          imei={imei}
+          onImeiChange={setImei}
+          onClose={() => setTeamStatusOpen(false)}
+          onApplied={() => {
+            void loadLead();
+          }}
+        />
+      ) : null}
+      {lead ? (
+        <RequestReassignmentSheet
+          visible={reassignOpen}
+          leadId={lead.id}
+          onClose={() => setReassignOpen(false)}
+          onSubmitted={() => {
+            void loadLead();
+            Alert.alert(
+              "Request submitted",
+              "WAM Admin will review this. The customer remains assigned to you.",
+            );
+          }}
+        />
+      ) : null}
+      {lead ? (
+        <ReportIssueSheet
+          visible={reportIssueOpen}
+          leadId={lead.id}
+          onClose={() => setReportIssueOpen(false)}
+          onSubmitted={() => {
+            void loadLead();
+          }}
+        />
+      ) : null}
     </View>
   );
 }
@@ -1342,5 +1825,48 @@ const styles = StyleSheet.create({
     color: "#666666",
     fontFamily: "Inter_500Medium",
     fontSize: scaleFont(14),
+  },
+  agentFooter: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+    flexDirection: "row",
+    gap: scaleWidth(10),
+    paddingHorizontal: scaleWidth(16),
+    paddingTop: scaleHeight(10),
+    backgroundColor: "#F8FAFC",
+  },
+  agentReportBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: scaleWidth(6),
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    backgroundColor: "#FFFFFF",
+    borderRadius: scaleWidth(14),
+    paddingVertical: scaleHeight(13),
+  },
+  agentReportText: {
+    fontFamily: "Inter_600SemiBold",
+    fontSize: scaleFont(14),
+    color: "#0F172A",
+  },
+  agentCallBtn: {
+    flex: 1.15,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: scaleWidth(6),
+    backgroundColor: "#E11900",
+    borderRadius: scaleWidth(14),
+    paddingVertical: scaleHeight(13),
+  },
+  agentCallText: {
+    fontFamily: "Poppins_600SemiBold",
+    fontSize: scaleFont(14),
+    color: "#FFFFFF",
   },
 });

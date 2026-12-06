@@ -912,6 +912,15 @@ export default function ProfileScreen() {
             <View style={styles.infoDivider} />
             <TouchableOpacity
               style={styles.infoRow}
+              onPress={() => router.push("/team-invites" as any)}
+              activeOpacity={0.7}
+            >
+              <Text style={styles.infoLabel}>Team invitations</Text>
+              <Text style={styles.notificationEnableLink}>Inbox</Text>
+            </TouchableOpacity>
+            <View style={styles.infoDivider} />
+            <TouchableOpacity
+              style={styles.infoRow}
               onPress={() => router.push("/help" as any)}
               activeOpacity={0.7}
             >

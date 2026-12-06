@@ -38,6 +38,7 @@ import {
   waitForSession,
 } from "@/lib/auth/googleAuth";
 import { getPostAuthHref } from "@/lib/google-places/workingPlaceGate";
+import { WorkRoleOptions } from "@/components/auth/WorkRoleOptions";
 
 export default function RegisterScreen() {
   const router = useRouter();
@@ -45,6 +46,9 @@ export default function RegisterScreen() {
   /** null = choose Google vs email; 'email' = multi-step form */
   const [signupPath, setSignupPath] = useState<"choose" | "email">("choose");
   const [currentStep, setCurrentStep] = useState(1);
+  const [requestedRole, setRequestedRole] = useState<"installer" | "agent" | null>(
+    null,
+  );
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -279,6 +283,8 @@ export default function RegisterScreen() {
             town: located.town,
             area: located.area,
             working_place: data.workingPlace,
+            requested_is_installer: requestedRole === "installer",
+            work_role_onboarding_at: new Date().toISOString(),
           },
         },
       });
@@ -531,12 +537,14 @@ export default function RegisterScreen() {
             <>
               <View style={registerStyles.header}>
                 <Text style={registerStyles.stepIndicator}>
-                  Step {currentStep} of 2
+                  Step {currentStep} of 3
                 </Text>
                 <Text style={registerStyles.title}>
                   {currentStep === 1
-                    ? "Agent Information"
-                    : "Contact & Location Information"}
+                    ? "Your details"
+                    : currentStep === 2
+                      ? "Contact & Location Information"
+                      : "What best describes your work?"}
                 </Text>
               </View>
 
@@ -562,6 +570,14 @@ export default function RegisterScreen() {
                 />
               )}
 
+              {currentStep === 3 && (
+                <WorkRoleOptions
+                  value={requestedRole}
+                  onChange={setRequestedRole}
+                  heading=""
+                />
+              )}
+
               <View style={registerStyles.buttonContainer}>
                 <TouchableOpacity
                   style={registerStyles.backButton}
@@ -580,18 +596,41 @@ export default function RegisterScreen() {
                           onPersonalInfoSubmit,
                           onPersonalInfoError,
                         )
-                      : contactInfoForm.handleSubmit(
-                          onContactInfoSubmit,
-                          onContactInfoError,
-                        )
+                      : currentStep === 2
+                        ? contactInfoForm.handleSubmit((data) => {
+                            setFormData((prev) => ({
+                              ...prev,
+                              contactInfo: data,
+                            }));
+                            setCurrentStep(3);
+                          }, onContactInfoError)
+                        : () => {
+                            if (!requestedRole) {
+                              Alert.alert(
+                                "Choose a role",
+                                "Select Installer or Agent to continue.",
+                              );
+                              return;
+                            }
+                            const contact = formData.contactInfo;
+                            if (!contact) {
+                              setCurrentStep(2);
+                              return;
+                            }
+                            void onContactInfoSubmit(contact);
+                          }
                   }
-                  disabled={isSubmitting || isCheckingEmail}
+                  disabled={
+                    isSubmitting ||
+                    isCheckingEmail ||
+                    (currentStep === 3 && !requestedRole)
+                  }
                 >
                   {isSubmitting || isCheckingEmail ? (
                     <ActivityIndicator color="#FFFFFF" />
                   ) : (
                     <Text style={registerStyles.nextButtonText}>
-                      {currentStep === 2 ? "Register" : "Next"}
+                      {currentStep === 3 ? "Register" : "Next"}
                     </Text>
                   )}
                 </TouchableOpacity>

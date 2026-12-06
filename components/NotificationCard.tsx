@@ -1,5 +1,7 @@
 import { MaterialIcons } from "@expo/vector-icons";
 import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import type { LeadOpsNotificationEnrichment } from "../lib/notifications/leadOpsInApp";
+import type { OperationalNotificationLead } from "../lib/notifications/operationalStatusInApp";
 import type { AppNotification } from "../lib/notifications/types";
 import {
   formatNotificationDisplay,
@@ -15,15 +17,28 @@ import {
 
 type NotificationCardProps = {
   notification: AppNotification;
+  relatedLead?: OperationalNotificationLead | null;
+  leadOps?: LeadOpsNotificationEnrichment | null;
+  teamChatSenderName?: string | null;
+  teamChatPreview?: string | null;
   onPress: (notification: AppNotification) => void;
 };
 
 export function NotificationCard({
   notification,
+  relatedLead,
+  leadOps,
+  teamChatSenderName,
+  teamChatPreview,
   onPress,
 }: NotificationCardProps) {
   const visual = getNotificationVisual(notification);
-  const display = formatNotificationDisplay(notification);
+  const display = formatNotificationDisplay(notification, {
+    relatedLead,
+    leadOps,
+    teamChatSenderName,
+    teamChatPreview,
+  });
   const isUnread = !notification.isRead;
   const actionUrl = resolveNotificationActionUrl(
     notification.metadata,
@@ -68,12 +83,22 @@ export function NotificationCard({
           ) : null}
         </View>
 
-        <Text style={styles.message} numberOfLines={3}>
-          {display.message}
-        </Text>
+        {display.quote ? (
+          <Text style={styles.quote} numberOfLines={2}>
+            “{display.quote}”
+          </Text>
+        ) : (
+          <Text style={styles.message} numberOfLines={3}>
+            {display.message}
+          </Text>
+        )}
 
         <View style={styles.footer}>
-          <Text style={styles.time}>{formatTimeAgo(notification.createdAt)}</Text>
+          <Text style={styles.time}>
+            {[display.statusLabel, formatTimeAgo(display.timestamp ?? notification.createdAt)]
+              .filter(Boolean)
+              .join(" · ")}
+          </Text>
           {actionUrl ? (
             <View style={[styles.badge, { backgroundColor: "#E8F1FF" }]}>
               <MaterialIcons
@@ -176,6 +201,14 @@ const styles = StyleSheet.create({
     fontSize: scaleFont(13),
     fontFamily: "Inter_400Regular",
     color: "#5C6678",
+    lineHeight: scaleFont(19),
+    marginBottom: scaleHeight(10),
+  },
+  quote: {
+    fontSize: scaleFont(13),
+    fontFamily: "Inter_400Regular",
+    fontStyle: "italic",
+    color: "#3D4654",
     lineHeight: scaleFont(19),
     marginBottom: scaleHeight(10),
   },

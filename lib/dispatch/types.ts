@@ -88,6 +88,8 @@ export type InboundLead = {
   date_of_birth: string | null;
   assigned_agent_id: string | null;
   submitted_by_agent_id?: string | null;
+  responsible_installer_id?: string | null;
+  attributed_agent_id?: string | null;
   preferred_agent_id?: string | null;
   callback_at?: string | null;
   accepted_at: string | null;

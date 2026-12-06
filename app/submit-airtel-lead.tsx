@@ -35,7 +35,9 @@ import {
   type AirtelLeadSubmitFormData,
 } from "@/lib/validation/airtelConnectRegistrationSchemas";
 import { MAX_UNITS_REQUIRED } from "@/lib/utils/customerRegistration";
+import { airtelLeadSubmitSuccessCopy } from "@/lib/registrations/airtelRegisterFlow";
 import { submitAirtelInboundLead } from "@/lib/services/submitAirtelLeadService";
+import { loadAirtelLeadDraft } from "@/lib/services/airtelLeadDraftStorage";
 import {
   pickPackageFee,
   type LeadPackageFees,
@@ -222,6 +224,7 @@ export default function SubmitAirtelLeadScreen() {
     control,
     handleSubmit,
     setValue,
+    reset,
     formState: { errors, touchedFields, submitCount },
   } = useForm<AirtelLeadSubmitFormData>({
     resolver: zodResolver(airtelLeadSubmitSchema),
@@ -256,6 +259,14 @@ export default function SubmitAirtelLeadScreen() {
     };
   }, []);
 
+  useEffect(() => {
+    void (async () => {
+      const draft = await loadAirtelLeadDraft();
+      if (!draft) return;
+      reset({ ...EMPTY_FORM, ...draft });
+    })();
+  }, [reset]);
+
   const onSubmit = useCallback(
     async (data: AirtelLeadSubmitFormData) => {
       if (submitting) return;
@@ -264,21 +275,33 @@ export default function SubmitAirtelLeadScreen() {
       try {
         const result = await submitAirtelInboundLead(data);
         if (!result.success) {
-          Alert.alert(
-            result.duplicate ? "Lead already exists" : "Could not submit",
-            result.error,
-          );
+          const title =
+            result.code === "TEAM_INSTALLER_REQUIRED" ||
+            result.code === "TEAM_INSTALLER_INELIGIBLE" ||
+            result.code === "TEAM_INSTALLER_MISSING"
+              ? "Installer required"
+              : result.duplicate
+                ? "Lead already exists"
+                : "Could not submit";
+          const message = result.draftSaved
+            ? `${result.error}\n\nYour customer details were saved on this device. You can retry after you’re eligible or back online.`
+            : result.error;
+          Alert.alert(title, message, [
+            ...(result.code === "TEAM_INSTALLER_REQUIRED"
+              ? [
+                  {
+                    text: "Team invitations",
+                    onPress: () => router.push("/team-invites" as any),
+                  },
+                ]
+              : []),
+            { text: "OK", style: "cancel" as const },
+          ]);
           return;
         }
 
-        const dispatchNote =
-          result.dispatch?.outcome === "offered"
-            ? "Offered to a nearby agent."
-            : result.dispatch?.outcome === "admin_queue"
-              ? "Queued for admin — no agent in range yet."
-              : "Submitted for dispatch.";
-
-        Alert.alert("Lead submitted", dispatchNote, [
+        const success = airtelLeadSubmitSuccessCopy(result.dispatch);
+        Alert.alert(success.title, success.body, [
           { text: "OK", onPress: () => router.replace("/leads" as any) },
         ]);
       } finally {

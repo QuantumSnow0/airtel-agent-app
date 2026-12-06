@@ -1,6 +1,20 @@
 import type { MaterialIcons } from "@expo/vector-icons";
 import type { AppNotification, NotificationType } from "./types";
 import { formatLeadOfferPushDisplay as formatLeadOfferCopy } from "./leadOfferCopy";
+import {
+  formatLeadOpsNotificationInApp,
+  isLeadOpsUserNotification,
+  type LeadOpsNotificationEnrichment,
+  type NotificationDisplay,
+} from "./leadOpsInApp";
+import {
+  formatTeamChatNotificationInApp,
+  teamChatCopyFromStoredNotification,
+} from "../team-chat/teamChat";
+import {
+  formatOperationalStatusInApp,
+  type OperationalNotificationLead,
+} from "./operationalStatusInApp";
 
 type IconName = keyof typeof MaterialIcons.glyphMap;
 
@@ -82,6 +96,57 @@ const TYPE_VISUALS: Record<NotificationType, NotificationVisual> = {
     softBg: "#E3F2FD",
     label: "Your lead update",
   },
+  LEAD_TEAM_ASSIGNED: {
+    icon: "campaign",
+    accent: "#E65100",
+    softBg: "#FFF3E0",
+    label: "Team lead",
+    urgent: true,
+  },
+  TEAM_INVITATION: {
+    icon: "group-add",
+    accent: "#E11900",
+    softBg: "#FFF5F5",
+    label: "Team invitation",
+    urgent: true,
+  },
+  TEAM_LEAD_HANDOVER_REQUESTED: {
+    icon: "swap-horiz",
+    accent: "#7C3AED",
+    softBg: "#F5F3FF",
+    label: "Handover request",
+    urgent: true,
+  },
+  TEAM_LEAD_HANDOVER_ACCEPTED: {
+    icon: "check-circle",
+    accent: "#16A34A",
+    softBg: "#F0FDF4",
+    label: "Handover accepted",
+  },
+  TEAM_LEAD_HANDOVER_DECLINED: {
+    icon: "cancel",
+    accent: "#C62828",
+    softBg: "#FFEBEE",
+    label: "Handover declined",
+  },
+  LEAD_OPS_REASSIGNMENT: {
+    icon: "swap-horiz",
+    accent: "#7C3AED",
+    softBg: "#F5F3FF",
+    label: "Reassignment",
+  },
+  LEAD_OPS_ISSUE: {
+    icon: "outlined-flag",
+    accent: "#0369A1",
+    softBg: "#E0F2FE",
+    label: "Issue report",
+  },
+  TEAM_CHAT_MESSAGE: {
+    icon: "chat",
+    accent: "#E11900",
+    softBg: "#FEE2E2",
+    label: "Team chat",
+  },
 };
 
 const REGISTRATION_STATUS_VISUALS: Record<string, Partial<NotificationVisual>> = {
@@ -111,10 +176,18 @@ const REGISTRATION_STATUS_VISUALS: Record<string, Partial<NotificationVisual>> =
   },
 };
 
+export type { NotificationDisplay };
+
 /** Enrich stored DB copy for lead-offer cards (older rows may have generic text). */
 export function formatNotificationDisplay(
   notification: AppNotification,
-): { title: string; message: string; subtitle?: string } {
+  context?: {
+    relatedLead?: OperationalNotificationLead | null;
+    leadOps?: LeadOpsNotificationEnrichment | null;
+    teamChatSenderName?: string | null;
+    teamChatPreview?: string | null;
+  },
+): NotificationDisplay {
   if (notification.type === "LEAD_OFFER") {
     const preview = (notification.metadata?.preview ?? {}) as Record<
       string,
@@ -134,6 +207,30 @@ export function formatNotificationDisplay(
         notification.message ||
         "A assigned lead has passed the 24h SLA. Open it to update status or release.",
     };
+  }
+
+  if (notification.type === "LEAD_SUBMITTED_STATUS") {
+    return formatOperationalStatusInApp(notification, context?.relatedLead);
+  }
+
+  if (isLeadOpsUserNotification(notification)) {
+    return formatLeadOpsNotificationInApp(notification, context?.leadOps);
+  }
+
+  if (notification.type === "TEAM_CHAT_MESSAGE") {
+    const stored = teamChatCopyFromStoredNotification(notification);
+    return formatTeamChatNotificationInApp({
+      senderName:
+        typeof context?.teamChatSenderName === "string"
+          ? context.teamChatSenderName
+          : null,
+      preview:
+        typeof context?.teamChatPreview === "string"
+          ? context.teamChatPreview
+          : null,
+      fallbackTitle: stored.title,
+      fallbackMessage: stored.message,
+    });
   }
 
   return {

@@ -1,5 +1,5 @@
 import { useFocusEffect } from "@react-navigation/native";
-import { useRouter, useSegments } from "expo-router";
+import { useRouter } from "expo-router";
 import * as Haptics from "expo-haptics";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -8,24 +8,14 @@ import {
     Animated,
     InteractionManager,
     Platform,
-    RefreshControl,
-    ScrollView,
     StyleSheet,
     Text,
-    TouchableOpacity,
     View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { MaterialIcons } from "@expo/vector-icons";
-import { AgentAvatar } from "../../components/AgentAvatar";
-import { getWamTabBarOffset } from "../../components/WamTabBar";
-import { HomePromoCarousel } from "../../components/HomePromoCarousel";
-import { OnboardCustomerSection } from "../../components/OnboardCustomerSection";
-import { HomeActivities } from "../../components/HomeActivities";
-import { HomeLeadOfferBanner } from "../../components/HomeLeadOfferBanner";
-import { HomeActionSpotlight } from "../../components/HomeActionSpotlight";
 import { HomeDashboardSkeleton } from "../../components/HomeDashboardSkeleton";
-import { WorkingLocationRow } from "../../components/WorkingLocationRow";
+import { AgentHomeDashboard } from "../../components/agent-home/AgentHomeDashboard";
+import { InstallerHomeDashboard } from "../../components/installer-home/InstallerHomeDashboard";
 import { AppRatingPrompt } from "../../components/AppRatingPrompt";
 import { NotificationEnablePrompt } from "../../components/NotificationEnablePrompt";
 import { Toast } from "../../components/Toast";
@@ -48,10 +38,6 @@ import {
   shouldShowNotificationPrompt,
 } from "../../lib/notificationPromptStorage";
 import { getNotificationPermissionState } from "../../lib/services/pushNotificationService";
-import {
-  getAgentAvatarSeed,
-  getDiceBearStyleForName,
-} from "../../lib/utils/dicebear";
 import {
     CachedAgentData,
     clearAgentDataCache,
@@ -89,6 +75,14 @@ import {
 import { getPendingRegistrations, initOfflineStorage } from "../../lib/services/offlineStorage";
 import { isOnline, setupAutoSync } from "../../lib/services/syncService";
 import { markWorkingPlaceReady } from "../../lib/google-places/workingPlaceGate";
+import {
+  hasPendingConfirmedRoleChange,
+  operationalIsInstaller,
+  submittedWorkRoleIsInstaller,
+  workRoleGatePath,
+  workRoleLabel,
+} from "../../lib/auth/workRoleCopy";
+import { subscribeToTeamInviteUiRefresh } from "../../lib/dispatch/teamInviteBridge";
 import { supabase } from "../../lib/supabase";
 import {
     getCardPadding,
@@ -111,17 +105,6 @@ const getTimeBasedGreeting = (): string => {
   } else {
     return "Good evening 👋,";
   }
-};
-
-// Helper function to get first letter of name
-const getInitial = (name?: string, email?: string): string => {
-  if (name && name.trim().length > 0) {
-    return name.trim().charAt(0).toUpperCase();
-  }
-  if (email && email.trim().length > 0) {
-    return email.trim().charAt(0).toUpperCase();
-  }
-  return "?";
 };
 
 function applyCachedDashboard(
@@ -159,7 +142,6 @@ function applyCachedDashboard(
 
 export default function DashboardScreen() {
   const router = useRouter();
-  const segments = useSegments();
   const insets = useSafeAreaInsets();
   const [isLoading, setIsLoading] = useState(true);
   const [homeLoadFinished, setHomeLoadFinished] = useState(false);
@@ -371,6 +353,12 @@ export default function DashboardScreen() {
 
     await applyLeadsAvailability(next);
   };
+
+  useEffect(() => {
+    return subscribeToTeamInviteUiRefresh(() => {
+      setHomeRefreshKey((k) => k + 1);
+    });
+  }, []);
 
   useEffect(() => {
     setGreeting(getTimeBasedGreeting());
@@ -855,6 +843,11 @@ export default function DashboardScreen() {
       } else {
         // Save fresh data to cache
         await saveAgentDataToCache(agent);
+        const roleGate = workRoleGatePath(agent);
+        if (roleGate === "/awaiting-role-approval" || roleGate === "/select-work-role") {
+          router.replace(roleGate as any);
+          return;
+        }
         resolvedAgent = agent;
         setAgentData(agent);
         agentStatusForPrompt = agent.status;
@@ -1069,7 +1062,9 @@ export default function DashboardScreen() {
         setStandardRegistered(standardRegisteredCount);
       }
 
-      // Get total installed count
+      // Wallet / package breakdown: Airtel customer_registrations only.
+      // Installer Home Installed uses inbound lead + registration merge in
+      // installerHomeStats (does not change these commission queries).
       const { count: totalInstalled, error: installedError } = await supabase
         .from("customer_registrations")
         .select("*", { count: "exact", head: true })
@@ -1388,38 +1383,79 @@ export default function DashboardScreen() {
     router.navigate("/profile" as any);
   };
 
-  const tabBarClearance = getWamTabBarOffset(insets.bottom);
-
   const isApproved = agentData?.status === "approved";
+  const isInstaller = operationalIsInstaller(agentData);
+  const pendingRoleChange = hasPendingConfirmedRoleChange(agentData);
+  const requestedRoleName = workRoleLabel(submittedWorkRoleIsInstaller(agentData));
   // Dismiss skeleton as soon as agent is known (cache or network). Hold it when
   // load is still running and agent is missing so tiles don't pop in late.
   const showHomeSkeleton = !agentData && (isLoading || !homeLoadFinished);
   const showStatusBanner =
     !!agentData?.status && agentData.status !== "approved";
-  const name = agentData?.name || user?.email || "";
-  const initial = getInitial(agentData?.name, user?.email);
-  const avatarSeed = getAgentAvatarSeed(
-    agentData?.name,
-    agentData?.email ?? user?.email,
-    user?.id
-  );
-  const avatarStyle = getDiceBearStyleForName(agentData?.name);
-
-  const combinedEstimatedCommissionKsh =
-    airtelInstalledCommissionKsh +
-    safaricomInstalledCommissionKsh +
-    leadInstallCommissionKsh;
-  const walletDisplayKsh =
-    combinedEstimatedCommissionKsh > 0
-      ? combinedEstimatedCommissionKsh
-      : balance;
-  const paidToAgentKsh = Math.max(0, paidFromLedgerKsh);
 
   // Interpolate rotation for hourglass animation
   const spin = spinValue.interpolate({
     inputRange: [0, 1],
     outputRange: ["0deg", "360deg"],
   });
+
+  const statusBannerNode =
+    showStatusBanner && agentData?.status ? (
+      <View
+        style={[
+          styles.statusBanner,
+          { paddingTop: insets.top + 4 },
+          agentData.status === "pending" && styles.statusBannerPending,
+          agentData.status === "banned" && styles.statusBannerSuspended,
+          agentData.status === "rejected" && styles.statusBannerRejected,
+        ]}
+      >
+        {agentData.status === "pending" && (
+          <Text style={styles.statusBannerIcon}>⏳</Text>
+        )}
+        {agentData.status === "banned" && (
+          <Text style={styles.statusBannerIcon}>⚠</Text>
+        )}
+        {agentData.status === "rejected" && (
+          <Text style={styles.statusBannerIcon}>✗</Text>
+        )}
+        <Text
+          style={[
+            styles.statusBannerText,
+            agentData.status === "pending" && styles.statusBannerTextPending,
+            agentData.status === "banned" && styles.statusBannerTextSuspended,
+            agentData.status === "rejected" && styles.statusBannerTextRejected,
+          ]}
+        >
+          {agentData.status === "pending" && "Awaiting Approval"}
+          {agentData.status === "banned" && "Account Suspended"}
+          {agentData.status === "rejected" && "Application Rejected"}
+        </Text>
+      </View>
+    ) : null;
+
+  const roleChangeBannerNode = pendingRoleChange ? (
+    <View
+      style={[
+        styles.statusBanner,
+        styles.statusBannerPending,
+        !statusBannerNode ? { paddingTop: insets.top + 4 } : null,
+      ]}
+    >
+      <Text style={styles.statusBannerIcon}>⏳</Text>
+      <Text style={[styles.statusBannerText, styles.statusBannerTextPending]}>
+        Role change requested: {requestedRoleName}. Awaiting Admin approval.
+      </Text>
+    </View>
+  ) : null;
+
+  const combinedStatusBanner =
+    statusBannerNode || roleChangeBannerNode ? (
+      <>
+        {statusBannerNode}
+        {roleChangeBannerNode}
+      </>
+    ) : null;
 
   return (
     <>
@@ -1453,263 +1489,44 @@ export default function DashboardScreen() {
           setToastTitle(undefined);
         }}
       />
-      <View style={styles.container}>
-        {/* Status banner — only when not active (approved) */}
-        {showStatusBanner && agentData?.status && (
-          <View
-            style={[
-              styles.statusBanner,
-              { paddingTop: insets.top + 4 },
-              agentData.status === "pending" && styles.statusBannerPending,
-              agentData.status === "banned" && styles.statusBannerSuspended,
-              agentData.status === "rejected" && styles.statusBannerRejected,
-            ]}
-          >
-            {agentData.status === "pending" && (
-              <Text style={styles.statusBannerIcon}>⏳</Text>
-            )}
-            {agentData.status === "banned" && (
-              <Text style={styles.statusBannerIcon}>⚠</Text>
-            )}
-            {agentData.status === "rejected" && (
-              <Text style={styles.statusBannerIcon}>✗</Text>
-            )}
-            <Text
-              style={[
-                styles.statusBannerText,
-                agentData.status === "pending" && styles.statusBannerTextPending,
-                agentData.status === "banned" && styles.statusBannerTextSuspended,
-                agentData.status === "rejected" && styles.statusBannerTextRejected,
-              ]}
-            >
-              {agentData.status === "pending" && "Awaiting Approval"}
-              {agentData.status === "banned" && "Account Suspended"}
-              {agentData.status === "rejected" && "Application Rejected"}
-            </Text>
-          </View>
-        )}
-        
-        {/* Top bar — WAM APPS branding + actions */}
-        <View
-          style={[
-            styles.topHeader,
-            !showStatusBanner && {
-              paddingTop: insets.top + scaleHeight(12),
-              borderTopLeftRadius: scaleWidth(20),
-              borderTopRightRadius: scaleWidth(20),
-            },
-            showStatusBanner && {
-              borderTopLeftRadius: 0,
-              borderTopRightRadius: 0,
-            },
-          ]}
-        >
-          <View style={styles.topHeaderRow}>
-            <View style={styles.brandRow}>
-              <Text style={styles.brandWam}>WAM</Text>
-              <Text style={styles.brandApps}>APPS</Text>
-            </View>
-
-            <View style={styles.topHeaderActions}>
-              <TouchableOpacity
-                style={styles.topHeaderIconBtn}
-                onPress={() => router.navigate("/registrations" as any)}
-                activeOpacity={0.7}
-                accessibilityRole="button"
-                accessibilityLabel="Search registrations"
-              >
-                <MaterialIcons name="search" size={scaleWidth(24)} color="#1A1A1A" />
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={styles.topHeaderIconBtn}
-                onPress={() => {
-                  const currentRoute = segments[segments.length - 1];
-                  if (currentRoute === "notifications") return;
-                  router.push("/notifications" as any);
-                }}
-                activeOpacity={0.7}
-                accessibilityRole="button"
-                accessibilityLabel="Notifications"
-              >
-                <View style={styles.topHeaderBellWrap}>
-                  <MaterialIcons
-                    name="notifications-none"
-                    size={scaleWidth(26)}
-                    color="#1A1A1A"
-                  />
-                  {unreadNotifications > 0 && (
-                    <View style={styles.topHeaderNotifBadge}>
-                      <Text style={styles.topHeaderNotifBadgeText}>
-                        {unreadNotifications > 99 ? "99+" : unreadNotifications}
-                      </Text>
-                    </View>
-                  )}
-                </View>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={styles.topHeaderIconBtn}
-                onPress={handleProfilePress}
-                activeOpacity={0.7}
-                accessibilityRole="button"
-                accessibilityLabel="Profile"
-              >
-                <AgentAvatar
-                  seed={avatarSeed}
-                  style={avatarStyle}
-                  size={scaleWidth(40)}
-                  fallbackInitial={initial}
-                  showAccountStatusBadge
-                  isApproved={isApproved}
-                  statusSpin={spin}
-                />
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-
-        <ScrollView
-          style={styles.scrollView}
-          contentContainerStyle={[
-            styles.scrollContent,
-            { paddingBottom: tabBarClearance + scaleHeight(16) },
-          ]}
-          showsVerticalScrollIndicator={false}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={onRefresh}
-              tintColor="#0066CC"
-              colors={["#0066CC"]}
-            />
-          }
-        >
-          {/* Welcome row */}
-          <View style={styles.welcomeSection}>
-            <View style={styles.welcomeTextBlock}>
-              <Text style={styles.greeting}>{greeting}</Text>
-              <Text style={styles.name} numberOfLines={1}>
-                {name}
-              </Text>
-            </View>
-            {isApproved && canReceiveLeads ? (
-              <TouchableOpacity
-                style={[
-                  styles.leadsChip,
-                  leadsAvailable
-                    ? styles.statusIndicatorLeadsOn
-                    : styles.statusIndicatorLeadsOff,
-                  isOffline && { opacity: 0.65 },
-                ]}
-                onPress={() => void toggleLeadsAvailability()}
-                disabled={togglingLeads}
-                activeOpacity={0.75}
-                accessibilityRole="switch"
-                accessibilityState={{ checked: leadsAvailable }}
-                accessibilityLabel={
-                  isOffline
-                    ? "Offline. Connect to change lead availability."
-                    : leadsAvailable
-                      ? "Receiving leads. Tap to pause."
-                      : "Leads paused. Tap to start receiving."
-                }
-              >
-                {togglingLeads ? (
-                  <ActivityIndicator size="small" color="#0066CC" />
-                ) : (
-                  <>
-                    <View style={styles.leadsChipCopy}>
-                      <Text
-                        style={[
-                          styles.statusText,
-                          leadsAvailable
-                            ? styles.statusTextLeadsOn
-                            : styles.statusTextLeadsOff,
-                        ]}
-                      >
-                        {leadsAvailable ? "Receiving leads" : "Tap to receive"}
-                      </Text>
-                    </View>
-                    <View
-                      style={[
-                        styles.leadsTrack,
-                        leadsAvailable
-                          ? styles.leadsTrackOn
-                          : styles.leadsTrackOff,
-                      ]}
-                    >
-                      <View
-                        style={[
-                          styles.leadsThumb,
-                          leadsAvailable
-                            ? styles.leadsThumbOn
-                            : styles.leadsThumbOff,
-                        ]}
-                      />
-                    </View>
-                  </>
-                )}
-              </TouchableOpacity>
-            ) : isOffline ? (
-              <View
-                style={[styles.statusIndicator, styles.statusIndicatorOffline]}
-              >
-                <View style={[styles.statusDot, styles.statusDotOffline]} />
-                <Text style={[styles.statusText, styles.statusTextOffline]}>
-                  Offline
-                </Text>
-              </View>
-            ) : (
-              <View
-                style={[styles.statusIndicator, styles.statusIndicatorOnline]}
-              >
-                <View style={[styles.statusDot, styles.statusDotOnline]} />
-                <Text style={[styles.statusText, styles.statusTextOnline]}>
-                  Online
-                </Text>
-              </View>
-            )}
-          </View>
-
-          <WorkingLocationRow
-            workingPlace={agentData?.working_place}
-            updatedAt={agentData?.working_place_updated_at}
-            onUpdate={() =>
-              router.push("/set-working-location?skipIntro=1" as any)
-            }
-          />
-
-          {/* Meeting / urgent spotlight from admin notifications */}
-          <HomeActionSpotlight
-            agentId={user?.id ?? agentData?.id}
-            refreshKey={homeRefreshKey}
-            onResolved={() => {
-              const id = user?.id ?? agentData?.id;
-              if (id) void loadUnreadNotificationCount(id);
-              setHomeRefreshKey((k) => k + 1);
-            }}
-          />
-
-        {isApproved ? (
-          <>
-            <HomeLeadOfferBanner offerCount={activeOfferCount} />
-            <HomePromoCarousel refreshKey={homeRefreshKey} />
-            <OnboardCustomerSection />
-          </>
-        ) : null}
-
-        <HomeActivities
-          agentId={agentData?.id ?? user?.id}
-          estimatedKsh={walletDisplayKsh}
-          paidKsh={paidToAgentKsh}
-          refreshKey={homeRefreshKey}
+      {isInstaller ? (
+        <InstallerHomeDashboard
+          userId={user?.id}
+          agentData={agentData}
+          greeting={greeting}
+          unreadNotifications={unreadNotifications}
+          isApproved={isApproved}
+          isOffline={isOffline}
           canReceiveLeads={canReceiveLeads}
           leadsAvailable={leadsAvailable}
-          onEnableLeads={() => void toggleLeadsAvailability()}
+          togglingLeads={togglingLeads}
+          activeOfferCount={activeOfferCount}
+          totalInstalled={totalInstalled}
+          homeRefreshKey={homeRefreshKey}
+          refreshing={refreshing}
+          onRefresh={onRefresh}
+          onToggleLeads={() => void toggleLeadsAvailability()}
+          onProfilePress={handleProfilePress}
+          statusSpin={spin}
+          showStatusBanner={showStatusBanner || pendingRoleChange}
+          statusBanner={combinedStatusBanner}
         />
-        </ScrollView>
-      </View>
+      ) : (
+        <AgentHomeDashboard
+          userId={user?.id}
+          agentData={agentData}
+          greeting={greeting}
+          unreadNotifications={unreadNotifications}
+          isApproved={isApproved}
+          homeRefreshKey={homeRefreshKey}
+          refreshing={refreshing}
+          onRefresh={onRefresh}
+          onProfilePress={handleProfilePress}
+          statusSpin={spin}
+          showStatusBanner={showStatusBanner || pendingRoleChange}
+          statusBanner={combinedStatusBanner}
+        />
+      )}
         </>
       )}
     </>

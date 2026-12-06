@@ -6,6 +6,15 @@
 import { Linking } from "react-native";
 import type { Router } from "expo-router";
 import { promptLeadOfferModal } from "../dispatch/leadOfferBridge";
+import { promptTeamInviteModal } from "../dispatch/teamInviteBridge";
+import {
+  extractHandoverIdFromPushData,
+  promptTeamHandoverModal,
+} from "../dispatch/teamHandoverBridge";
+import {
+  extractTeamLeadIdFromPushData,
+  promptTeamLeadModal,
+} from "../dispatch/teamLeadBridge";
 import {
   promptNotificationDetail,
   promptNotificationDetailFromApp,
@@ -15,6 +24,13 @@ import {
   getNotificationVisualForType,
 } from "./presentation";
 import type { AppNotification, NotificationType } from "./types";
+import {
+  isLeadOpsAdminAnnouncement,
+  leadOpsNotificationHref,
+} from "./leadOpsInApp";
+import { statusUpdateLeadHref } from "./statusUpdateLeadHref";
+import { applyWorkRoleApprovedOpen } from "./workRoleApprovedOpen";
+import { isWorkRoleApprovedPush } from "./workRoleApprovedPush";
 
 const URL_IN_TEXT =
   /(https?:\/\/[^\s<>"'）\]}]+|whatsapp:\/\/[^\s<>"']+|msteams:\/\/[^\s<>"']+)/i;
@@ -180,9 +196,18 @@ export async function handleNotificationOpen(
 
   // Announcements: leads-enabled activation → home (toggle), otherwise detail sheet.
   if (type === "SYSTEM_ANNOUNCEMENT") {
+    if (isWorkRoleApprovedPush({ type, metadata })) {
+      await applyWorkRoleApprovedOpen(router);
+      return;
+    }
     const kind = String(metadata.kind ?? "").toLowerCase();
     if (kind === "leads_enabled" || metadata.deepLink === "dashboard") {
       router.push("/dashboard" as any);
+      return;
+    }
+    if (isLeadOpsAdminAnnouncement({ type, metadata })) {
+      const href = leadOpsNotificationHref(data.relatedId, metadata);
+      router.push((href ?? "/leads") as any);
       return;
     }
     showNotificationDetailSheet(data, appNotification, actionUrl);
@@ -214,23 +239,86 @@ export async function handleNotificationOpen(
       router.push("/registrations" as any);
       break;
     case "LEAD_OFFER": {
+      const kind = metadata.kind ?? (data as { kind?: string }).kind;
+      if (kind === "team_direct_assign") {
+        promptTeamLeadModal(
+          extractTeamLeadIdFromPushData({
+            ...data,
+            metadata,
+          } as Record<string, unknown>),
+          { playSound: false },
+        );
+        break;
+      }
       const offerId = metadata.offerId ?? (data as { offerId?: string }).offerId;
       promptLeadOfferModal(offerId ? String(offerId) : null);
       break;
     }
+    case "LEAD_TEAM_ASSIGNED": {
+      promptTeamLeadModal(
+        extractTeamLeadIdFromPushData({
+          ...data,
+          metadata,
+        } as Record<string, unknown>),
+        { playSound: false },
+      );
+      break;
+    }
     case "LEAD_OVERDUE":
     case "LEAD_INSTALLED":
-    case "LEAD_SUBMITTED_STATUS":
-      if (type === "LEAD_SUBMITTED_STATUS") {
-        router.push("/leads" as any);
-        break;
+    case "LEAD_SUBMITTED_STATUS": {
+      const href = statusUpdateLeadHref(data.relatedId, metadata);
+      router.push((href ?? "/leads") as any);
+      break;
+    }
+    case "TEAM_CHAT_MESSAGE": {
+      const conversationId =
+        metadata.conversationId ??
+        metadata.conversation_id ??
+        data.relatedId;
+      if (conversationId) {
+        router.push(`/team-chat/${String(conversationId)}` as any);
+      } else {
+        router.push("/team-chats" as any);
       }
-      if (data.relatedId) {
-        router.push(`/lead/${data.relatedId}` as any);
+      break;
+    }
+    case "LEAD_OPS_REASSIGNMENT":
+    case "LEAD_OPS_ISSUE": {
+      const href = leadOpsNotificationHref(data.relatedId, metadata);
+      router.push((href ?? "/leads") as any);
+      break;
+    }
+    case "TEAM_LEAD_HANDOVER_REQUESTED": {
+      promptTeamHandoverModal(
+        extractHandoverIdFromPushData({
+          ...data,
+          metadata,
+        } as Record<string, unknown>),
+      );
+      break;
+    }
+    case "TEAM_LEAD_HANDOVER_ACCEPTED":
+    case "TEAM_LEAD_HANDOVER_DECLINED": {
+      const leadId =
+        metadata.leadId ??
+        metadata.lead_id ??
+        data.relatedId;
+      if (leadId) {
+        router.push(`/lead/${String(leadId)}` as any);
       } else {
         router.push("/leads" as any);
       }
       break;
+    }
+    case "TEAM_INVITATION": {
+      const invitationId =
+        metadata.invitationId ??
+        metadata.invitation_id ??
+        data.relatedId;
+      promptTeamInviteModal(invitationId ? String(invitationId) : null);
+      break;
+    }
     default:
       if (preferExternal && actionUrl) {
         const result = await openExternalNotificationUrl(actionUrl);

@@ -32,6 +32,9 @@ import {
   requestRichLeadOfferUpgrade,
 } from "../lib/notifications/leadOfferUpgradeService";
 import { activateAgentNotifications } from "../lib/services/pushNotificationService";
+import {
+  setIncomingPopupActive,
+} from "../lib/dispatch/incomingPopupCoordinator";
 import { LeadOfferModal } from "./LeadOfferModal";
 
 type LeadDispatchManagerProps = {
@@ -76,7 +79,12 @@ export function LeadDispatchManager({
 
   useEffect(() => {
     modalVisibleRef.current = modalVisible;
+    setIncomingPopupActive("lead_offer", modalVisible);
   }, [modalVisible]);
+
+  useEffect(() => {
+    return () => setIncomingPopupActive("lead_offer", false);
+  }, []);
 
   const syncQueueState = useCallback((queue: LeadOffer[], index: number) => {
     offerQueueRef.current = queue;

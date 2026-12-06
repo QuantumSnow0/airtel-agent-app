@@ -29,6 +29,7 @@ import {
 import {
   LEAD_STATUS_COLORS,
   formatLeadStatusLabel,
+  leadStatusChipColors,
 } from "../../constants/leadStatuses";
 import {
   resolveLeadInstallDisplayKes,
@@ -39,6 +40,8 @@ import {
   scaleWidth,
 } from "../../lib/utils/responsive";
 import { getWamTabBarOffset } from "../../components/WamTabBar";
+import { AgentLeadsDashboard } from "../../components/agent-leads/AgentLeadsDashboard";
+import { getCachedAgentData } from "../../lib/cache/agentCache";
 
 function OfferCard({
   offer,
@@ -105,6 +108,8 @@ export default function LeadsScreen() {
     standard: 0,
     premium: 0,
   });
+  const [viewerId, setViewerId] = useState<string | null>(null);
+  const [isInstaller, setIsInstaller] = useState<boolean | null>(null);
 
   const openOfferModal = useCallback((offer: LeadOffer) => {
     setModalOffer(offer);
@@ -131,14 +136,25 @@ export default function LeadsScreen() {
       router.replace("/login" as any);
       return;
     }
-    const [offersRes, leadsRes, remindersRes, submittedRes, cfg] =
+    setViewerId(user.id);
+    const cached = await getCachedAgentData();
+    if (cached?.is_installer != null) setIsInstaller(!!cached.is_installer);
+    const [offersRes, leadsRes, remindersRes, submittedRes, cfg, agentRes] =
       await Promise.all([
         fetchActiveOffers(user.id),
         fetchAssignedLeads(user.id),
         fetchDeferredReminders(user.id),
         fetchSubmittedLeads(user.id),
         fetchDispatchConfig(),
+        supabase
+          .from("agents")
+          .select("is_installer")
+          .eq("id", user.id)
+          .maybeSingle(),
       ]);
+    if (typeof agentRes.data?.is_installer === "boolean") {
+      setIsInstaller(agentRes.data.is_installer);
+    }
     setOffers(offersRes.offers);
     setLeads(leadsRes.leads);
     setReminders(remindersRes.leads);
@@ -227,6 +243,53 @@ export default function LeadsScreen() {
     setRefreshing(false);
   };
 
+  if (isInstaller !== true) {
+    if (loading && isInstaller === null) {
+      return (
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: "#F8FAFC",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <ActivityIndicator size="large" color="#E11900" />
+        </View>
+      );
+    }
+  }
+
+  if (isInstaller === false && viewerId) {
+    return (
+      <View style={{ flex: 1 }}>
+        <AgentLeadsDashboard
+          viewerId={viewerId}
+          leads={submittedLeads}
+          loading={loading}
+          refreshing={refreshing}
+          onRefresh={() => void onRefresh()}
+        />
+        <LeadOfferModal
+          visible={modalVisible}
+          offer={modalOffer}
+          onDismiss={() => setModalVisible(false)}
+          onExpired={clearOfferModal}
+          onDeclined={() => {
+            clearOfferModal();
+            void loadData();
+          }}
+          onAccepted={(leadId) => {
+            stopLeadOfferAlertLoop();
+            setModalVisible(false);
+            setModalOffer(null);
+            router.push(`/lead/${leadId}` as any);
+          }}
+        />
+      </View>
+    );
+  }
+
   return (
     <View style={[styles.container, { paddingTop: insets.top }]}>
       <View style={styles.header}>
@@ -282,8 +345,7 @@ export default function LeadsScreen() {
               </View>
             ) : (
               reminders.map((lead) => {
-                const st =
-                  LEAD_STATUS_COLORS[lead.status] ?? LEAD_STATUS_COLORS.deferred;
+                const st = leadStatusChipColors(lead);
                 const when = lead.callback_at
                   ? new Date(lead.callback_at).toLocaleDateString("en-KE", {
                       day: "numeric",
@@ -336,8 +398,7 @@ export default function LeadsScreen() {
               </View>
             ) : (
               submittedLeads.map((lead) => {
-                const st =
-                  LEAD_STATUS_COLORS[lead.status] ?? LEAD_STATUS_COLORS.assigned;
+                const st = leadStatusChipColors(lead);
                 return (
                   <View key={lead.id} style={styles.leadCard}>
                     <View
@@ -348,7 +409,7 @@ export default function LeadsScreen() {
                         <Text style={styles.leadName}>{lead.customer_name}</Text>
                         <View style={[styles.chip, { backgroundColor: st.bg }]}>
                           <Text style={[styles.chipText, { color: st.text }]}>
-                            {formatLeadStatusLabel(lead.status)}
+                            {formatLeadStatusLabel(lead)}
                           </Text>
                         </View>
                       </View>
@@ -377,8 +438,7 @@ export default function LeadsScreen() {
               </View>
             ) : (
               leads.map((lead) => {
-                const st =
-                  LEAD_STATUS_COLORS[lead.status] ?? LEAD_STATUS_COLORS.assigned;
+                const st = leadStatusChipColors(lead);
                 const isSaf = lead.product === "safaricom";
                 return (
                   <TouchableOpacity
@@ -405,7 +465,7 @@ export default function LeadsScreen() {
                         <Text style={styles.leadName}>{lead.customer_name}</Text>
                         <View style={[styles.chip, { backgroundColor: st.bg }]}>
                           <Text style={[styles.chipText, { color: st.text }]}>
-                            {formatLeadStatusLabel(lead.status)}
+                            {formatLeadStatusLabel(lead)}
                           </Text>
                         </View>
                       </View>
