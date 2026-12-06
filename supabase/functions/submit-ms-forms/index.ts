@@ -119,8 +119,8 @@ function convertTo24Hour(time12h: string | undefined | null): string {
 function getPackageName(pkg: "standard" | "premium" | string | undefined | null): string {
   if (!pkg) return "";
   const map: Record<string, string> = {
-    standard: "5G _15Mbps_30days at Ksh.2999",
-    premium: "5G _30Mbps_30days at Ksh.3999",
+    standard: "5G _15Mbps_30days at Ksh.2499 initial / Ksh.2000 monthly",
+    premium: "5G _40Mbps_30days at Ksh.3000 monthly (Ksh.0 connection fee)",
   };
   return map[pkg.toLowerCase()] || pkg;
 }

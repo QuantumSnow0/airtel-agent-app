@@ -651,9 +651,12 @@ export default function AirtelConnectRegisterScreen({
                             ) : null}
                             <Text style={acStyles.packageTileName}>{pkg}</Text>
                             <Text style={acStyles.packageTilePrice}>
+                              {pkg === "standard" ? "15 Mbps" : "40 Mbps"}
+                            </Text>
+                            <Text style={acStyles.packageTilePrice}>
                               {pkg === "standard"
-                                ? "KSh 2,999/mo"
-                                : "KSh 3,999/mo"}
+                                ? "KSh 2,000/mo"
+                                : "KSh 3,000/mo"}
                             </Text>
                             <Text style={acStyles.packageTileEarn}>
                               +KSh {commission.toLocaleString()}

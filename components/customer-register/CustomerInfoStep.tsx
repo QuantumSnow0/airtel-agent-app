@@ -231,7 +231,7 @@ export default function CustomerInfoStep({
                       marginTop: 4,
                     }}
                   >
-                    Ksh. 2,999
+                    15 Mbps · Ksh. 2,000/mo
                   </Text>
                   {standardCommissionKsh != null ? (
                     <Text
@@ -278,7 +278,7 @@ export default function CustomerInfoStep({
                       marginTop: 4,
                     }}
                   >
-                    Ksh. 3,999
+                    40 Mbps · Ksh. 3,000/mo
                   </Text>
                   {premiumCommissionKsh != null ? (
                     <Text
