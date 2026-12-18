@@ -31,6 +31,7 @@ import {
   stashPendingTeamInvite,
 } from "../lib/installer/pendingTeamInvite";
 import { ServiceUnavailableScreen } from "../components/ServiceUnavailableScreen";
+import { BannedAccountScreen } from "../components/BannedAccountScreen";
 import { APP_FORCE_UNAVAILABLE } from "../lib/config/appAvailability";
 import { LeadDispatchManager } from "../components/LeadDispatchManager";
 import { TeamInviteManager } from "../components/TeamInviteManager";
@@ -102,11 +103,117 @@ function RootLayout() {
   const [isInitializing, setIsInitializing] = useState(true);
   const [needsUpdate, setNeedsUpdate] = useState(false);
   const [isBlocked, setIsBlocked] = useState(false);
+  const [isBanned, setIsBanned] = useState(false);
   const router = useRouter();
   const segments = useSegments();
   const pathname = usePathname();
 
   useApplyPendingOtaUpdate(!isBlocked);
+
+  // Full-screen lockout whenever the signed-in agent's status is "banned".
+  useEffect(() => {
+    let active = true;
+    let currentUserId: string | null = null;
+    let statusChannel: ReturnType<typeof supabase.channel> | null = null;
+
+    const detachChannel = () => {
+      if (statusChannel) {
+        void supabase.removeChannel(statusChannel);
+        statusChannel = null;
+      }
+    };
+
+    const checkBannedStatus = async (userId: string | null) => {
+      if (!userId) {
+        if (active) setIsBanned(false);
+        return;
+      }
+      try {
+        const { data, error } = await supabase
+          .from("agents")
+          .select("status")
+          .eq("id", userId)
+          .maybeSingle();
+        if (!active || error) return;
+        setIsBanned(data?.status === "banned");
+      } catch {
+        // Keep current state on transient network failure.
+      }
+    };
+
+    const attachUser = (userId: string | null) => {
+      if (userId === currentUserId) {
+        void checkBannedStatus(userId);
+        return;
+      }
+      currentUserId = userId;
+      detachChannel();
+      if (!userId) {
+        if (active) setIsBanned(false);
+        return;
+      }
+      void checkBannedStatus(userId);
+      statusChannel = supabase
+        .channel(`agent-ban-watch-${userId}`)
+        .on(
+          "postgres_changes",
+          {
+            event: "UPDATE",
+            schema: "public",
+            table: "agents",
+            filter: `id=eq.${userId}`,
+          },
+          (payload) => {
+            if (!active) return;
+            const nextStatus = (payload.new as { status?: string } | null)
+              ?.status;
+            if (typeof nextStatus === "string") {
+              setIsBanned(nextStatus === "banned");
+            }
+          },
+        )
+        .subscribe();
+    };
+
+    void supabase.auth.getSession().then(({ data: { session } }) => {
+      if (!active) return;
+      attachUser(session?.user?.id ?? null);
+    });
+
+    const {
+      data: { subscription: authSub },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!active) return;
+      attachUser(session?.user?.id ?? null);
+    });
+
+    const appStateSub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active" && currentUserId) {
+        void checkBannedStatus(currentUserId);
+      }
+    });
+
+    return () => {
+      active = false;
+      detachChannel();
+      authSub.unsubscribe();
+      appStateSub.remove();
+    };
+  }, []);
+
+  const handleBannedSignOut = async () => {
+    try {
+      const token = await getDeviceToken().catch(() => null);
+      if (token) {
+        await unregisterDeviceToken(token).catch(() => {});
+      }
+      unsubscribeFromNotificationAlerts();
+      await supabase.auth.signOut();
+    } finally {
+      setIsBanned(false);
+      resetTo(router, "/welcome");
+    }
+  };
 
   useEffect(() => {
     let isMounted = true;
@@ -783,6 +890,10 @@ function RootLayout() {
 
   if (!fontsLoaded || isInitializing) {
     return null;
+  }
+
+  if (isBanned) {
+    return <BannedAccountScreen onSignOut={handleBannedSignOut} />;
   }
 
   return (
