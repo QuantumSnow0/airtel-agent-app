@@ -33,6 +33,7 @@ import {
 } from "../../lib/utils/responsive";
 import { isOnline } from "../../lib/services/syncService";
 import { fetchWalletCommissionKsh } from "../../lib/commissions/walletCommission";
+import { switchWorkRole } from "../../lib/auth/workRole";
 import { AgentAvatar } from "../../components/AgentAvatar";
 import { WorkingLocationRow } from "../../components/WorkingLocationRow";
 import { AppRatingPrompt } from "../../components/AppRatingPrompt";
@@ -136,6 +137,71 @@ export default function ProfileScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [user, setUser] = useState<any>(null);
   const [agentData, setAgentData] = useState<CachedAgentData | null>(null);
+  const [switchingRole, setSwitchingRole] = useState(false);
+
+  const handleSwitchWorkRole = useCallback(() => {
+    if (!agentData?.id || switchingRole) return;
+    const currentlyInstaller = agentData.is_installer === true;
+    const nextIsInstaller = !currentlyInstaller;
+    const targetLabel = nextIsInstaller ? "Installer" : "Agent";
+
+    Alert.alert(
+      `Switch to ${targetLabel}?`,
+      nextIsInstaller
+        ? "Your account will switch to Installer mode immediately so you can manage installations and your team."
+        : "Your account will switch to Agent mode immediately so you can submit leads and work as a field agent.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: `Switch to ${targetLabel}`,
+          onPress: () => {
+            void (async () => {
+              setSwitchingRole(true);
+              try {
+                const result = await switchWorkRole({
+                  userId: agentData.id,
+                  isInstaller: nextIsInstaller,
+                });
+                if (!result.ok) {
+                  Alert.alert(
+                    "Could not switch role",
+                    result.error || "Please try again.",
+                  );
+                  return;
+                }
+                await Promise.all([
+                  clearAgentDataCache(),
+                  clearDashboardDataCache(),
+                ]);
+                setAgentData((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        is_installer: nextIsInstaller,
+                        requested_is_installer: nextIsInstaller,
+                      }
+                    : prev,
+                );
+                Alert.alert(
+                  "Role updated",
+                  `You are now in ${targetLabel} mode.`,
+                  [
+                    {
+                      text: "OK",
+                      onPress: () =>
+                        router.replace("/(tabs)/dashboard" as any),
+                    },
+                  ],
+                );
+              } finally {
+                setSwitchingRole(false);
+              }
+            })();
+          },
+        },
+      ],
+    );
+  }, [agentData, router, switchingRole]);
   const [totalRegistered, setTotalRegistered] = useState(0);
   const [totalInstalled, setTotalInstalled] = useState(0);
   const [balance, setBalance] = useState(0);
@@ -908,6 +974,24 @@ export default function ProfileScreen() {
             >
               <Text style={styles.infoLabel}>Privacy policy</Text>
               <Text style={styles.notificationEnableLink}>How we use data</Text>
+            </TouchableOpacity>
+            <View style={styles.infoDivider} />
+            <TouchableOpacity
+              style={styles.infoRow}
+              onPress={handleSwitchWorkRole}
+              disabled={switchingRole || !agentData?.id}
+              activeOpacity={0.7}
+            >
+              <Text style={styles.infoLabel}>
+                Work role ({agentData?.is_installer ? "Installer" : "Agent"})
+              </Text>
+              <Text style={styles.notificationEnableLink}>
+                {switchingRole
+                  ? "Switching..."
+                  : agentData?.is_installer
+                    ? "Switch to Agent"
+                    : "Switch to Installer"}
+              </Text>
             </TouchableOpacity>
             <View style={styles.infoDivider} />
             <TouchableOpacity

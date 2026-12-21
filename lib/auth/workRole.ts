@@ -172,3 +172,41 @@ export async function submitWorkRoleSelection(input: {
     backendReady: false,
   };
 }
+
+export async function switchWorkRole(input: {
+  userId: string;
+  isInstaller: boolean;
+}): Promise<{
+  ok: boolean;
+  isInstaller: boolean | null;
+  error: string | null;
+}> {
+  const { data, error } = await supabase.rpc("switch_agent_work_role", {
+    p_is_installer: input.isInstaller,
+  });
+  if (error) {
+    return {
+      ok: false,
+      isInstaller: null,
+      error: error.message,
+    };
+  }
+  const row =
+    data && typeof data === "object" ? (data as Record<string, unknown>) : {};
+  if (row.ok === false) {
+    return {
+      ok: false,
+      isInstaller: null,
+      error: String(row.error ?? "Could not switch role"),
+    };
+  }
+  await writeLocalWorkRoleOnboarding(input.userId);
+  return {
+    ok: true,
+    isInstaller:
+      typeof row.isInstaller === "boolean"
+        ? row.isInstaller
+        : input.isInstaller,
+    error: null,
+  };
+}
